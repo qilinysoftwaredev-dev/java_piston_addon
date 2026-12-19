@@ -1,4 +1,22 @@
 import { BlockPermutation, system, world } from "@minecraft/server";
+import {
+  State,
+  START_DELAY_TICKS,
+  MOVE_TICKS,
+  advance,
+  isSettling,
+  isTransient,
+} from "./machine.js";
+
+// ---------------------------------------------------------------------------
+// EXPERIMENTAL BRANCH: tick-driven state machine.
+//
+// The state machine itself lives in machine.js (pure, tested with node). Here
+// it is advanced once per game tick from onTick, with all of its state (state,
+// age, pushed, spit) stored in the block entity. There are no timers, no gen
+// counter and no recover(): after a reload the piston simply carries on from
+// the saved state and age.
+// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -28,23 +46,21 @@ function debug(message) {
   if (DEBUG) console.warn(`[custom piston @${system.currentTick}] ${message}`);
 }
 
-// Notes: an extension/retraction takes 3 game ticks from signal to completion,
-// including a 1 tick start delay. That leaves 2 ticks of movement, during which
-// the arm entity is teleported once per tick (no client side animation).
-const START_DELAY_TICKS = 1;
-const MOVE_TICKS = 2;
+// An extension/retraction takes 3 game ticks from signal to completion,
+// including a 1 tick start delay (START_DELAY_TICKS). That leaves 2 ticks of
+// movement (MOVE_TICKS), during which the arm entity is teleported once per
+// tick (no client side animation).
 
-// Changing the piston's own extended state resets its circuit component: on
-// that tick getRedstonePower reads undefined even though the power is still
-// applied (seen in the debug log). Normal power readings on the tick of that
-// change and the SETTLE_TICKS after it are ignored, a fresh reading is taken
-// when the movement finishes.
-const SETTLE_TICKS = 1;
+// A stable (EXTENDED / RETRACTED / BLOCKED) piston is compared with the world
+// every this many game ticks, outside any timer: a mismatch rebuilds the state
+// from the world (resync).
+const STABLE_CHECK_TICKS = 20;
 
-// A check runs this many game ticks after the piston enters RETRACTED or
-// EXTENDED: it takes a fresh reading (outside the settle window), compares the
-// state machine with the world and logs what it found.
-const VERIFY_DELAY_TICKS = 2;
+// Java parity: a piston that is still sliding home (RETRACTING) counts as a
+// moving block and cannot be pushed or pulled by another piston. A piston that
+// is only waiting to extend (PENDING_EXTEND) can be pushed, which cancels its
+// queued extension.
+const STRICT_BUSY_PISTONS = true;
 
 const AIR = "minecraft:air";
 
@@ -130,58 +146,33 @@ const NON_SOURCES = new Set([
 ]);
 
 // ---------------------------------------------------------------------------
-// State machine
+// State machine (see machine.js for the table)
 //
-//   RETRACTED       idle, head in.
-//                   wanted -> PENDING_EXTEND
-//   PENDING_EXTEND  signal seen, nothing has moved yet.
-//                   after 1 tick: plan the push; blocked -> BLOCKED,
-//                   otherwise extended = true, push the blocks, start the
-//                   animation -> EXTENDING
-//   BLOCKED         the push is blocked. The piston stays put and re-plans
-//                   every tick (and on neighbor updates) until the power
-//                   changes (-> RETRACTED) or the way is free (push at once).
-//   EXTENDING       blocks pushed, arm entity moving.
-//                   +2: cached signal gone -> cancel, entity lost -> remember
-//                   it (headless). +3: fresh reading, signal gone -> cancel,
-//                   otherwise place the arm block -> EXTENDED (HEADLESS if the
-//                   entity was lost)
-//   EXTENDED        arm block placed. not wanted -> PENDING_RETRACT
-//   HEADLESS        extended without a head (arm entity killed before it was
-//                   placed). not wanted -> PENDING_RETRACT
-//   PENDING_RETRACT after 1 tick: remove the arm block, extended = false, pull
-//                   when sticky, start the animation (no entity when headless)
-//                   -> RETRACTING
-//   RETRACTING      arm entity moving back, then -> RETRACTED
+//   RETRACTED       idle, head in. wanted -> PENDING_EXTEND
+//   PENDING_EXTEND  1 tick later: plan the push; blocked -> BLOCKED, otherwise
+//                   extended = true, the blocks shift now, the arm entity starts
+//                   -> EXTENDING. No power check: the extension was already
+//                   decided. A piston pushed away meanwhile loses its record, and
+//                   with it the queued extension.
+//   BLOCKED         re-plans every tick until the power changes (-> RETRACTED)
+//                   or the way is free (push at once).
+//   EXTENDING       age 1: signal gone -> PENDING_RETRACT, spit (the head never
+//                   lands; blocks that were pushed stay pushed, a sticky piston
+//                   that pushed nothing still pulls).
+//                   age 2: the head lands. wanted -> EXTENDED, otherwise
+//                   PENDING_RETRACT with a pull (a 3 tick / 1.5 redstone tick pulse).
+//   EXTENDED        not wanted -> PENDING_RETRACT
+//   PENDING_RETRACT 1 tick later: remove the head, extended = false, pull when
+//                   sticky and not spit -> RETRACTING
+//   RETRACTING      age 2 -> RETRACTED
 //
-// cancel (short pulse): the head never gets placed and the piston goes back to
-// RETRACTED at once. Blocks that were pushed stay where they are (block
-// spitting). A sticky piston that pushed nothing pulls the block behind the
-// empty cell instead.
-//
-// Every state change bumps `gen`, timers carry the gen they were created with
-// and are dropped when it changed. The state is written to the block entity.
+// Pulses of 1 or 2 game ticks spit, 3 or more pull.
 // ---------------------------------------------------------------------------
 
-const State = Object.freeze({
-  RETRACTED: "retracted",
-  PENDING_EXTEND: "pending_extend",
-  BLOCKED: "blocked",
-  EXTENDING: "extending",
-  EXTENDED: "extended",
-  HEADLESS: "headless",
-  PENDING_RETRACT: "pending_retract",
-  RETRACTING: "retracting",
-});
 const STATE_VALUES = new Set(Object.values(State));
 
 function isBusy(rec) {
-  return (
-    rec.state === State.PENDING_EXTEND ||
-    rec.state === State.EXTENDING ||
-    rec.state === State.PENDING_RETRACT ||
-    rec.state === State.RETRACTING
-  );
+  return isTransient(rec.state);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +225,10 @@ function isExtended(block) {
   return Boolean(block.permutation.getState(EXTENDED_STATE));
 }
 
+function isSticky(block) {
+  return Boolean(block.permutation.getState(STICKY_STATE));
+}
+
 function hasHead(block) {
   return block.offset(DIRECTIONS[headOf(block.permutation)])?.typeId === ARM_BLOCK_ID;
 }
@@ -262,32 +257,40 @@ function playPistonSound(block, extending) {
   });
 }
 
+function newUid() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
 // ---------------------------------------------------------------------------
 // Per piston record
 //
-// Persisted in the block entity (see DATA_KEYS):
+// Persisted in the block entity (see readData / writeData):
 //   state:    the state machine state
+//   age:     game ticks since the state was entered (advanced by onTick while
+//             the state is transient)
 //   pushed:   the current extension pushed at least one block
-//   headless: the arm entity was lost during the extension
+//   spit:     the pending retraction must not pull (cancelled mid-move)
 //   normal:   powered through redstone (front face ignored), polled with
-//             getRedstonePower every game tick from onTick, plus on placement
-//   quasi:    power at the block above, sampled with getRedstonePower from the
-//             onTick poll, but only when a neighbor update arrived since the
-//             last poll (BUD), and whenever normal power changes. Not read
-//             when a piston is first registered (placement): it starts
-//             without quasi power.
+//             getRedstonePower every game tick from onTick, plus on placement.
+//             Right after the piston changed its own state (isSettling) that
+//             reading is unreliable, so the neighbors are scanned instead.
+//   quasi:    power at the block above, sampled from the onTick poll, but only
+//             when a neighbor update arrived since the last poll (BUD), and
+//             whenever normal power changes. A freshly placed piston starts
+//             without it; a piston moved by another piston takes one quasi
+//             reading when it arrives (Java checks power on arrival).
+//   nbr:      a neighbor update arrived, the next poll takes a quasi reading
 //   manual:   toggled by right clicking, handy for testing without redstone
-//   gen:      bumped on every state change, timers of an older gen are dropped
+//   uid:      identifies this piston's incarnation, so a cached record is
+//             dropped when another piston took its position
 //   armId:    id of the arm entity while one exists
+//   arrived:  set when another piston moved this one here, cleared when its
+//             record is created
 //
-// Runtime only: entity (cached arm entity), cancelled, settleUntil (last game
-// tick on which normal power readings are ignored, see SETTLE_TICKS),
-// neighborChanged (a neighbor update arrived, the next poll takes a quasi
-// reading).
+// Runtime only: entity (cached arm entity) and cancelled.
 //
-// The records are cached in memory and checked against the block entity's gen
-// on every access, so a piston that was replaced at the same position is
-// picked up from its own data.
+// The records are cached in memory and checked against the block entity's uid
+// on every access.
 // ---------------------------------------------------------------------------
 
 const pistons = new Map();
@@ -300,17 +303,17 @@ function newRecord(block, key) {
     dimension: block.dimension,
     location: { x, y, z },
     state: State.RETRACTED,
+    age: 0,
     pushed: false,
-    headless: false,
+    spit: false,
     normal: false,
     quasi: false,
+    neighborChanged: false,
     manual: false,
-    gen: 0,
+    uid: newUid(),
     armId: "",
     entity: undefined,
     cancelled: false,
-    settleUntil: 0,
-    neighborChanged: false,
   };
 }
 
@@ -329,43 +332,54 @@ function readData(block) {
   const state = p.get("state");
   if (typeof state !== "string" || !STATE_VALUES.has(state)) return { available: true };
   const flag = (key) => p.get(key) === true;
-  const gen = p.get("gen");
+  const age = p.get("age");
+  const uid = p.get("uid");
   const armId = p.get("armId");
   return {
     available: true,
     data: {
       state,
+      age: typeof age === "number" ? age : 0,
       pushed: flag("pushed"),
-      headless: flag("headless"),
+      spit: flag("spit"),
       normal: flag("normal"),
       quasi: flag("quasi"),
+      neighborChanged: flag("nbr"),
       manual: flag("manual"),
-      gen: typeof gen === "number" ? gen : 0,
+      uid: typeof uid === "string" && uid ? uid : newUid(),
       armId: typeof armId === "string" ? armId : "",
     },
   };
+}
+
+function readArrived(block) {
+  return dataComponent(block)?.get("arrived") === true;
 }
 
 function writeData(block, rec) {
   const p = dataComponent(block);
   if (!p) return;
   p.set("state", rec.state);
+  p.set("age", rec.age);
   p.set("pushed", rec.pushed);
-  p.set("headless", rec.headless);
+  p.set("spit", rec.spit);
   p.set("normal", rec.normal);
   p.set("quasi", rec.quasi);
+  p.set("nbr", rec.neighborChanged);
   p.set("manual", rec.manual);
-  p.set("gen", rec.gen);
+  p.set("uid", rec.uid);
   p.set("armId", rec.armId);
+  p.set("arrived", false);
 }
 
-/** Resets the saved data. An empty state reads as a fresh block and gen -1 never matches a cached record. */
-function clearData(block) {
+/** Resets the saved data. An empty state reads as a fresh block, the empty uid never matches a cached record. */
+function clearData(block, arrived = false) {
   const p = dataComponent(block);
   if (!p) return;
   p.set("state", "");
   p.set("armId", "");
-  p.set("gen", -1);
+  p.set("uid", "");
+  p.set("arrived", arrived);
 }
 
 /** Writes the record to the block entity. Best effort: the in memory record stays authoritative. */
@@ -379,24 +393,36 @@ function persist(rec) {
   }
 }
 
-/** A cached record is only valid while the block entity still carries its gen. */
+/** A cached record is only valid while the block entity still carries its uid. */
 function isCurrent(rec, block) {
   const p = dataComponent(block);
   if (!p) return true; // no block entity: memory only
-  return p.get("gen") === rec.gen;
+  return p.get("uid") === rec.uid;
 }
 
+/**
+ * State from the world alone. A piston that is extended but lost its head
+ * block gets the head back (or, when the cell is taken, its extended state is
+ * reset).
+ */
 function initialState(block) {
   if (!isExtended(block)) return State.RETRACTED;
-  return hasHead(block) ? State.EXTENDED : State.HEADLESS;
+  if (hasHead(block)) return State.EXTENDED;
+  const facing = headOf(block.permutation);
+  if (tryPlaceHead(block, facing)) {
+    debug(`${keyOf(block)} was extended without a head, head placed again`);
+    return State.EXTENDED;
+  }
+  debug(`${keyOf(block)} was extended without a head and the cell is taken, retracting`);
+  block.setPermutation(block.permutation.withState(EXTENDED_STATE, false));
+  return State.RETRACTED;
 }
 
 /**
  * The record of a piston, created on first access. `source` names the entry
- * point that asked, for the debug log. A new piston does not read quasi power,
- * whichever entry point sees it first (onPlace, onTick and neighbor updates
- * can arrive in any order on the placement tick): it starts without it, and a
- * neighbor update or a normal power change refreshes it later.
+ * point that asked, for the debug log. A freshly placed piston starts without
+ * quasi power, whichever entry point sees it first; a piston that another
+ * piston moved here (`arrived`) takes one quasi reading instead.
  */
 function getPiston(block, source = "unknown") {
   const key = keyOf(block);
@@ -410,10 +436,10 @@ function getPiston(block, source = "unknown") {
   pistons.set(key, rec);
   const stored = readData(block);
   if (stored.available && stored.data) {
-    // Loaded from the block entity: no timers exist for it, so transient
-    // states have to be resolved (this also covers a world reload).
+    // Loaded from the block entity: the state machine just carries on.
     Object.assign(rec, stored.data);
-    recover(rec, block);
+    debug(`${key} loaded from its block entity: ${rec.state}, age ${rec.age}`);
+    persist(rec);
     return rec;
   }
   if (!stored.available && !warnedNoBlockEntity) {
@@ -422,10 +448,13 @@ function getPiston(block, source = "unknown") {
       "[custom piston] this piston has no block entity, so its state is not saved. Place it again after adding minecraft:block_entity to the block."
     );
   }
-  // Fresh piston: normal power is sampled instead of assuming "off", quasi
-  // power is not (it stays false, see above).
+  const arrived = stored.available && readArrived(block);
   rec.normal = isNormallyPowered(block, headOf(block.permutation));
-  debug(`${key} new piston record from ${source}: normal ${rec.normal}, quasi not read`);
+  if (arrived) rec.quasi = isQuasiPowered(block);
+  debug(
+    `${key} new piston record from ${source}: normal ${rec.normal}, ` +
+      `${arrived ? `quasi ${rec.quasi} (arrived)` : "quasi not read"}`
+  );
   enter(rec, initialState(block));
   return rec;
 }
@@ -444,23 +473,19 @@ function cleanupPiston(block) {
 
 /**
  * A piston pushed or pulled by another piston leaves its data behind: it
- * re-initialises from the world. Bookkeeping only, and it must never throw:
- * call it after the blocks have moved so a failure here cannot leave half a
- * push behind (a piston left at its old position as well as the new one).
+ * re-initialises from the world, which also drops an extension it had queued.
+ * Bookkeeping only, and it must never throw: call it after the blocks have
+ * moved so a failure here cannot leave half a push behind (a piston left at its
+ * old position as well as the new one).
  */
 function movePiston(source, destination) {
   try {
     cleanupPiston(source);
     cleanupPiston(destination);
-    clearData(destination);
+    clearData(destination, true);
   } catch (error) {
     console.warn(`[custom piston] could not reset a moved piston's data: ${error}`);
   }
-}
-
-/** Call right after changing the piston block's own permutation. */
-function markSettling(rec) {
-  rec.settleUntil = system.currentTick + SETTLE_TICKS;
 }
 
 function setExtended(block, rec, extended) {
@@ -513,8 +538,18 @@ function emittedPower(neighbor) {
  * Plain blocks (the floor, walls, ...) read undefined, which must not count
  * as power: that used to make every piston with a solid neighbor ignore the
  * front face exclusion.
+ *
+ * `settling`: the piston changed its own state a moment ago, so its own
+ * reading is unreliable (it reads undefined). The neighbors are scanned
+ * instead (front face excluded). This can count a dust trail that does not
+ * point into the piston, the next reliable reading corrects it.
  */
-function isNormallyPowered(block, front) {
+function isNormallyPowered(block, front, settling = false) {
+  if (settling) {
+    return DIRECTION_NAMES.some(
+      (name) => name !== front && emittedPower(block.offset(DIRECTIONS[name])) > 0
+    );
+  }
   if ((block.getRedstonePower() ?? 0) <= 0) return false;
   // The front neighbor does not feed the piston, so the power comes from elsewhere.
   if (emittedPower(block.offset(DIRECTIONS[front])) <= 0) return true;
@@ -556,44 +591,24 @@ function sampleQuasi(block, rec, reason) {
 }
 
 /**
- * Takes a fresh normal reading. A change also refreshes the quasi reading,
- * unless `refreshQuasi` is false (placement).
+ * Takes a fresh normal reading (a neighbor scan inside the settle window, see
+ * isNormallyPowered). A change also refreshes the quasi reading, unless
+ * `refreshQuasi` is false (placement).
  * `reason` is a string or a function returning one (only called on a change).
  * Returns true when it changed.
  */
 function sampleNormal(block, rec, reason, refreshQuasi = true) {
-  const normal = isNormallyPowered(block, headOf(block.permutation));
+  const settling = isSettling(rec.state, rec.age);
+  const normal = isNormallyPowered(block, headOf(block.permutation), settling);
   if (normal === rec.normal) return false;
   if (DEBUG) {
     const text = typeof reason === "function" ? reason() : reason;
-    debug(`${rec.key} normal ${rec.normal} -> ${normal} (${text})`);
+    debug(`${rec.key} normal ${rec.normal} -> ${normal} (${text}${settling ? ", neighbor scan while settling" : ""})`);
   }
   rec.normal = normal;
   persist(rec);
   if (refreshQuasi) sampleQuasi(block, rec, "normal power changed");
   return true;
-}
-
-/** Normal power reading from onTick and onPlace. Skipped inside the settle window. */
-function pollNormal(rec, block, source, refreshQuasi = true) {
-  if (system.currentTick <= rec.settleUntil) {
-    // Unreliable right after the piston changed its own state, keep the last value.
-    if (DEBUG) {
-      debug(
-        `${rec.key} ignoring ${source} reading while settling (piston ${block.getRedstonePower()}), keeping normal ${rec.normal}`
-      );
-    }
-    return;
-  }
-  sampleNormal(
-    block,
-    rec,
-    () =>
-      `${source}: piston ${block.getRedstonePower()}, ` +
-      `front ${emittedPower(block.offset(DIRECTIONS[headOf(block.permutation)]))}, ` +
-      `extended ${isExtended(block)}, state ${rec.state}`,
-    refreshQuasi
-  );
 }
 
 /**
@@ -605,6 +620,7 @@ function pollNormal(rec, block, source, refreshQuasi = true) {
 function pollQuasi(rec, block) {
   if (!rec.neighborChanged) return;
   rec.neighborChanged = false;
+  persist(rec);
   sampleQuasi(block, rec, "neighbor update");
 }
 
@@ -616,9 +632,19 @@ function isReplaceable(block) {
   return block.isAir || block.isLiquid || DESTROYED_WHEN_PUSHED.has(block.typeId);
 }
 
+/** A piston that is still sliding home is a moving block, like Java's moving_piston. */
+function isRetracting(block) {
+  const cached = pistons.get(keyOf(block));
+  if (cached) return cached.state === State.RETRACTING;
+  return readData(block).data?.state === State.RETRACTING;
+}
+
 function isPushable(block) {
   if (IMMOVABLE.has(block.typeId) || block.typeId === ARM_BLOCK_ID) return false;
-  if (block.typeId === PISTON_ID && block.permutation.getState(EXTENDED_STATE)) return false;
+  if (block.typeId === PISTON_ID) {
+    if (block.permutation.getState(EXTENDED_STATE)) return false;
+    if (STRICT_BUSY_PISTONS && isRetracting(block)) return false;
+  }
   if (block.hasComponent("minecraft:inventory")) return false;
   return true;
 }
@@ -683,6 +709,17 @@ function placeArmBlock(front, sticky, facing) {
   front.setPermutation(permutation);
 }
 
+/** Places the head when its cell is free. Returns whether the head is there afterwards. */
+function tryPlaceHead(base, facing) {
+  const front = base.offset(DIRECTIONS[facing]);
+  if (!front) return false;
+  if (front.typeId === ARM_BLOCK_ID) return true;
+  if (!isReplaceable(front)) return false;
+  if (!front.isAir) destroyBlock(front);
+  placeArmBlock(front, isSticky(base), facing);
+  return true;
+}
+
 /** Center of a block's cell at its bottom, which is where the arm entity's origin sits. */
 function cellOrigin(block, offset = { x: 0, y: 0, z: 0 }) {
   const { x, y, z } = block.location;
@@ -695,6 +732,13 @@ function spawnArmEntity(dimension, location, sticky, facing) {
   arm.setRotation({ x: 0, y: 0 });
   arm.setProperty(FACING_PROPERTY, facing);
   arm.triggerEvent(sticky ? "custom:set_sticky" : "custom:set_normal");
+  return arm;
+}
+
+function spawnArm(rec, base, location, facing) {
+  const arm = spawnArmEntity(base.dimension, location, isSticky(base), facing);
+  rec.entity = arm;
+  rec.armId = arm.id;
   return arm;
 }
 
@@ -711,236 +755,127 @@ function glideTo(rec, from, to, t) {
 }
 
 // ---------------------------------------------------------------------------
-// State machine
+// Advancing the state machine
 // ---------------------------------------------------------------------------
 
 function enter(rec, state) {
   const previous = rec.state;
   rec.state = state;
-  rec.gen += 1;
+  rec.age = 0;
   persist(rec);
   debug(`${rec.key} ${previous} -> ${state}`);
-  if (state === State.RETRACTED || state === State.EXTENDED) {
-    later(rec, VERIFY_DELAY_TICKS, () => verify(rec, state));
-  }
 }
 
-/** Runs fn after `ticks` game ticks, unless the piston changed state (gen) or was dropped in the meantime. */
-function later(rec, ticks, fn) {
-  const gen = rec.gen;
-  system.runTimeout(() => {
-    if (rec.cancelled || rec.gen !== gen) return;
-    try {
-      fn();
-    } catch (error) {
-      console.warn(`[custom piston] ${error}`);
-      failSafe(rec);
-    }
-  }, ticks);
-}
-
-function failSafe(rec) {
-  try {
-    resync(rec, "error");
-  } catch (error) {
-    console.warn(`[custom piston] ${error}`);
-    dropPiston(rec);
-  }
-}
-
-/** Decides what a piston does with its current state and readings. Called after every reading. */
+/**
+ * One tick of the state machine. Called from onTick only, once per game tick,
+ * after the power readings. machine.js decides, this applies the action to the
+ * world.
+ */
 function step(rec) {
-  switch (rec.state) {
-    case State.RETRACTED:
-      if (wantsExtended(rec)) {
-        enter(rec, State.PENDING_EXTEND);
-        later(rec, START_DELAY_TICKS, () => tryPush(rec));
-      }
-      break;
-    case State.BLOCKED:
-      if (!wantsExtended(rec)) enter(rec, State.RETRACTED); // the power changed while blocked
-      else tryPush(rec); // maybe free by now
-      break;
-    case State.EXTENDED:
-    case State.HEADLESS:
-      if (!wantsExtended(rec)) {
-        enter(rec, State.PENDING_RETRACT);
-        later(rec, START_DELAY_TICKS, () => startRetraction(rec));
-      }
-      break;
-    default:
-      break; // transient states advance on their own timers
-  }
-}
-
-/** Plans the push; blocked -> BLOCKED (and nothing else), otherwise pushes and starts the head animation. */
-function tryPush(rec) {
   const piston = pistonAt(rec.dimension, rec.location);
   if (!piston) return dropPiston(rec);
 
   const facing = headOf(piston.permutation);
-  const plan = planPush(piston, facing);
-  if (!plan.ok) {
-    if (rec.state !== State.BLOCKED) {
+  const planning =
+    rec.state === State.BLOCKED ||
+    (rec.state === State.PENDING_EXTEND && rec.age >= START_DELAY_TICKS);
+  const plan = planning ? planPush(piston, facing) : undefined;
+
+  const next = advance(rec, { wanted: wantsExtended(rec), canPush: Boolean(plan?.ok) });
+  rec.spit = next.spit;
+  if (next.state !== rec.state) {
+    if (next.state === State.BLOCKED) {
       debug(`${rec.key} push blocked, waiting for the power to change or the way to clear`);
-      enter(rec, State.BLOCKED);
     }
-    return;
+    enter(rec, next.state);
   }
 
-  const sticky = Boolean(piston.permutation.getState(STICKY_STATE));
+  switch (next.action) {
+    case "extend":
+      return doExtend(rec, piston, facing, plan);
+    case "glide":
+      return glide(rec, piston, facing);
+    case "place_head":
+      return placeHead(rec, piston, facing);
+    case "retract":
+      return doRetract(rec, piston, facing);
+    case "finish_retract":
+      return finishRetract(rec);
+    default:
+      return undefined;
+  }
+}
+
+/** Commit of an extension: the blocks shift now, the arm entity starts moving. */
+function doExtend(rec, piston, facing, plan) {
   rec.pushed = plan.chain.length > 0;
-  rec.headless = false;
   setExtended(piston, rec, true);
-  markSettling(rec);
   shiftChain(plan);
-
-  const from = cellOrigin(piston);
-  const to = cellOrigin(piston, DIRECTIONS[facing]);
-  const arm = spawnArmEntity(piston.dimension, from, sticky, facing);
-  rec.entity = arm;
-  rec.armId = arm.id;
+  spawnArm(rec, piston, cellOrigin(piston), facing);
+  persist(rec);
   playPistonSound(piston, true);
-  enter(rec, State.EXTENDING);
-
-  for (let i = 1; i < MOVE_TICKS; i++) {
-    later(rec, i, () => extendStep(rec, from, to, i / MOVE_TICKS));
-  }
-  later(rec, MOVE_TICKS, () => finishExtension(rec));
 }
 
-/** Intermediate extension tick: reads the cached signal (inside the settle window) and moves the arm entity. */
-function extendStep(rec, from, to, t) {
-  if (!wantsExtended(rec)) return cancelExtension(rec, "signal dropped (cached reading)");
-  if (!glideTo(rec, from, to, t) && !rec.headless) {
-    rec.headless = true;
-    persist(rec);
-    debug(`${rec.key} arm entity lost, the piston will end up headless`);
-  }
-}
-
-/** Last extension tick: fresh reading, then place the arm block (or end up headless). */
-function finishExtension(rec) {
-  const base = pistonAt(rec.dimension, rec.location);
-  if (!base) return dropPiston(rec);
-
-  sampleNormal(base, rec, "extension finished");
-  if (!currentArm(rec)) rec.headless = true;
-  if (!wantsExtended(rec)) return cancelExtension(rec, "signal gone when the head arrived");
-
-  clearArm(rec);
-  debug(
-    `${rec.key} extend done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}, ` +
-      `pushed ${rec.pushed}, headless ${rec.headless}`
-  );
-  if (rec.headless) {
-    enter(rec, State.HEADLESS);
-    return;
-  }
-  const facing = headOf(base.permutation);
-  const sticky = Boolean(base.permutation.getState(STICKY_STATE));
-  placeArmBlock(base.offset(DIRECTIONS[facing]), sticky, facing);
-  enter(rec, State.EXTENDED);
-}
-
-/**
- * The signal ended before the head arrived: no arm block is placed and the
- * piston is retracted at once. Pushed blocks stay where they are (spit); a
- * sticky piston that pushed nothing pulls the block behind the empty cell.
- */
-function cancelExtension(rec, reason) {
-  clearArm(rec);
-  const piston = pistonAt(rec.dimension, rec.location);
-  if (!piston) return dropPiston(rec);
-
-  const facing = headOf(piston.permutation);
-  const sticky = Boolean(piston.permutation.getState(STICKY_STATE));
-  debug(
-    `${rec.key} extension cancelled (${reason}): ` +
-      `${rec.pushed ? "blocks stay pushed (spit)" : sticky ? "sticky, pulling" : "nothing to pull"}`
-  );
-  setExtended(piston, rec, false);
-  markSettling(rec);
-  if (sticky && !rec.pushed) pullBlock(piston, facing);
-  rec.headless = false;
-  enter(rec, State.RETRACTED);
-}
-
-function startRetraction(rec) {
-  const piston = pistonAt(rec.dimension, rec.location);
-  if (!piston) return dropPiston(rec);
-
-  const facing = headOf(piston.permutation);
+/** Intermediate tick of either movement: moves the arm entity (respawning it if it was lost). */
+function glide(rec, piston, facing) {
   const step = DIRECTIONS[facing];
-  const sticky = Boolean(piston.permutation.getState(STICKY_STATE));
-  const head = piston.offset(step);
-  const hadHead = head?.typeId === ARM_BLOCK_ID;
-
-  // Swap the arm block for the animated entity, toggle the extended state and
-  // pull. A headless piston has no head to remove and nothing to animate, but
-  // keeps the timing and still pulls.
-  if (hadHead) head.setType(AIR);
-  setExtended(piston, rec, false);
-  markSettling(rec);
-  if (sticky) pullBlock(piston, facing);
-  rec.headless = false;
-  rec.pushed = false;
-
-  const from = cellOrigin(piston, step);
-  const to = cellOrigin(piston);
-  if (hadHead) {
-    const arm = spawnArmEntity(piston.dimension, from, sticky, facing);
-    rec.entity = arm;
-    rec.armId = arm.id;
-    playPistonSound(piston, false);
-  } else {
-    debug(`${rec.key} retracting without a head`);
+  const extending = rec.state === State.EXTENDING;
+  const from = extending ? cellOrigin(piston) : cellOrigin(piston, step);
+  const to = extending ? cellOrigin(piston, step) : cellOrigin(piston);
+  if (!currentArm(rec)) {
+    debug(`${rec.key} arm entity lost, spawning it again`);
+    spawnArm(rec, piston, from, facing);
+    persist(rec);
   }
-  enter(rec, State.RETRACTING);
-
-  for (let i = 1; i < MOVE_TICKS; i++) {
-    later(rec, i, () => glideTo(rec, from, to, i / MOVE_TICKS));
-  }
-  later(rec, MOVE_TICKS, () => finishRetraction(rec));
+  glideTo(rec, from, to, rec.age / MOVE_TICKS);
 }
 
-function finishRetraction(rec) {
+/** The head lands. It is only visual: a lost arm entity does not matter. */
+function placeHead(rec, piston, facing) {
   clearArm(rec);
-  const piston = pistonAt(rec.dimension, rec.location);
-  if (!piston) return dropPiston(rec);
-
-  sampleNormal(piston, rec, "retraction finished");
-  debug(
-    `${rec.key} retract done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}`
-  );
-  enter(rec, State.RETRACTED);
-  step(rec);
+  if (!tryPlaceHead(piston, facing)) debug(`${rec.key} head cell is taken, no head placed`);
+  persist(rec);
+  debug(`${rec.key} extend done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}, pushed ${rec.pushed}`);
 }
 
 /**
- * Runs VERIFY_DELAY_TICKS after entering RETRACTED or EXTENDED, outside the
- * settle window: takes a fresh normal reading, compares the state machine with
- * the world and logs it. It also catches a signal change that was ignored
- * while the piston was settling.
+ * Commit of a retraction: remove the head, pull when sticky (unless the
+ * extension was cancelled after it pushed something), start the arm entity
+ * from the fully extended position.
  */
-function verify(rec, expected) {
-  const block = pistonAt(rec.dimension, rec.location);
-  if (!block) return dropPiston(rec);
+function doRetract(rec, piston, facing) {
+  const step = DIRECTIONS[facing];
+  const sticky = isSticky(piston);
+  const head = piston.offset(step);
+  if (head?.typeId === ARM_BLOCK_ID) head.setType(AIR);
+  clearArm(rec); // an unfinished extension animation
+  setExtended(piston, rec, false);
+  debug(`${rec.key} retract: ${!sticky ? "plain piston" : rec.spit ? "spit, no pull" : "pulling"}`);
+  if (sticky && !rec.spit) pullBlock(piston, facing);
+  rec.pushed = false;
+  rec.spit = false;
+  spawnArm(rec, piston, cellOrigin(piston, step), facing);
+  persist(rec);
+  playPistonSound(piston, false);
+}
 
-  sampleNormal(block, rec, `check after ${expected}`);
-  const extended = isExtended(block);
-  const head = hasHead(block);
-  const consistent = expected === State.EXTENDED ? extended && head : !extended;
-  debug(
-    `${rec.key} check ${expected}: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}, ` +
-      `wanted ${wantsExtended(rec)}, extended ${extended}, head ${head}` +
-      (consistent ? "" : " -> MISMATCH, resyncing")
-  );
-  if (!consistent) {
-    resync(rec, "check mismatch");
-    return;
+function finishRetract(rec) {
+  clearArm(rec);
+  persist(rec);
+  debug(`${rec.key} retract done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}`);
+}
+
+/**
+ * Every STABLE_CHECK_TICKS game ticks: compares a stable state with the world
+ * and rebuilds it when they disagree. Replaces the old verify() timers.
+ */
+function checkStable(rec, block) {
+  if (system.currentTick % STABLE_CHECK_TICKS !== 0) return;
+  if (rec.state === State.EXTENDED) {
+    if (!isExtended(block) || !hasHead(block)) resync(rec, "extended state without extended world");
+  } else if (rec.state === State.RETRACTED || rec.state === State.BLOCKED) {
+    if (isExtended(block)) resync(rec, "retracted state with an extended block");
   }
-  step(rec);
 }
 
 /** Rebuilds the state from the world: the block's extended state and whether the head block exists. */
@@ -948,57 +883,11 @@ function resync(rec, reason) {
   const block = pistonAt(rec.dimension, rec.location);
   if (!block) return dropPiston(rec);
   clearArm(rec);
-  rec.headless = false;
   rec.pushed = false;
+  rec.spit = false;
   const next = initialState(block);
   debug(`${rec.key} resync (${reason}) -> ${next}`);
   enter(rec, next);
-}
-
-/**
- * A record that was just loaded from the block entity has no timers, so a
- * transient state cannot continue. Resolves it from what the world looks like:
- * PENDING_EXTEND / PENDING_RETRACT had not moved anything yet, EXTENDING is
- * finished (cancelled if the signal is gone, HEADLESS if the arm entity is gone,
- * otherwise the head is placed), RETRACTING is finished. Stable states are kept
- * and checked. A leftover arm entity is removed.
- */
-function recover(rec, block) {
-  const previous = rec.state;
-  // Look at the arm entity before cleaning it up: a dead or missing one means
-  // the piston cannot get a head any more.
-  const armLost = !currentArm(rec);
-  clearArm(rec);
-  switch (previous) {
-    case State.PENDING_EXTEND:
-      enter(rec, State.RETRACTED);
-      break;
-    case State.PENDING_RETRACT:
-      enter(rec, State.EXTENDED);
-      break;
-    case State.RETRACTING:
-      enter(rec, State.RETRACTED);
-      break;
-    case State.EXTENDING: {
-      if (armLost) rec.headless = true;
-      sampleNormal(block, rec, "recovery");
-      if (!wantsExtended(rec)) {
-        cancelExtension(rec, "recovered, signal gone");
-      } else if (rec.headless) {
-        enter(rec, State.HEADLESS);
-      } else {
-        const facing = headOf(block.permutation);
-        const sticky = Boolean(block.permutation.getState(STICKY_STATE));
-        placeArmBlock(block.offset(DIRECTIONS[facing]), sticky, facing);
-        enter(rec, State.EXTENDED);
-      }
-      break;
-    }
-    default:
-      enter(rec, previous); // stable: saved again, EXTENDED / RETRACTED get their check
-      break;
-  }
-  debug(`${rec.key} loaded from its block entity: ${previous} -> ${rec.state}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,31 +896,41 @@ function recover(rec, block) {
 
 system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
   blockComponentRegistry.registerCustomComponent("custom:piston_toggle", {
-    // The polling function. Normal powering (front face ignored) is read every
-    // game tick; quasi powering is read here too, but only on ticks after a
-    // neighbor update fired (see onNeighborChanged). The block's minecraft:tick
+    // The state machine's clock. Every game tick: normal power (front face
+    // ignored), quasi power on ticks after a neighbor update, then one step of
+    // the state machine, then the age advances. The block's minecraft:tick
     // component (interval_range [1, 1]) sends this event. A longer interval
-    // misses pulses shorter than the interval. A blocked piston also re-plans
-    // from here.
+    // misses pulses shorter than the interval.
     onTick({ block }) {
       guard(() => {
         if (block.typeId !== PISTON_ID) return;
         const rec = getPiston(block, "tick");
-        pollNormal(rec, block, "tick");
+        sampleNormal(
+          block,
+          rec,
+          () =>
+            `tick: piston ${block.getRedstonePower()}, ` +
+            `front ${emittedPower(block.offset(DIRECTIONS[headOf(block.permutation)]))}, ` +
+            `extended ${isExtended(block)}, state ${rec.state} age ${rec.age}`
+        );
         pollQuasi(rec, block);
+        checkStable(rec, block);
         step(rec);
+        if (isTransient(rec.state)) {
+          rec.age += 1;
+          persist(rec);
+        }
       });
     },
 
-    // Checks right after placement (a piston placed with normal power extends).
-    // Quasi power is not checked here: the piston starts without it, and a
-    // normal power change on placement does not refresh it either.
+    // Registers the piston right after placement and takes its normal power
+    // reading (a piston placed with normal power extends on the next tick).
+    // Quasi power is not checked here: the piston starts without it.
     onPlace({ block }) {
       guard(() => {
         if (block.typeId !== PISTON_ID) return;
         const rec = getPiston(block, "placement");
-        pollNormal(rec, block, "placement", false);
-        step(rec);
+        sampleNormal(block, rec, "placement", false);
       });
     },
 
@@ -1046,7 +945,9 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
         const changes = event.getChanges();
         // Ignore updates caused by the piston's own head.
         if (changes.every((change) => String(change.direction).toLowerCase() === front)) return;
-        getPiston(block, "neighbor update").neighborChanged = true;
+        const rec = getPiston(block, "neighbor update");
+        rec.neighborChanged = true;
+        persist(rec);
       });
     },
 
@@ -1057,17 +958,16 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
         if (isBusy(rec)) return;
 
         if (player?.isSneaking && !isExtended(block)) {
-          const nextSticky = !block.permutation.getState(STICKY_STATE);
+          const nextSticky = !isSticky(block);
           block.setPermutation(block.permutation.withState(STICKY_STATE, nextSticky));
           persist(rec);
-          markSettling(rec);
           player.onScreenDisplay?.setActionBar(`Piston Mode: ${nextSticky ? "Sticky" : "Normal"}`);
           return;
         }
 
+        // The next onTick acts on it.
         rec.manual = !rec.manual;
         persist(rec);
-        step(rec);
       });
     },
 
