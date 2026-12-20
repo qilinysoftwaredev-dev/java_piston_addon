@@ -970,9 +970,14 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
       });
     },
 
-    // DIAGNOSTIC (temporary): logs every redstone update the engine sends to a piston,
-    // to see whether one arrives when normal power turns off and what
-    // getRedstonePower reads at that moment. Does not change any behavior.
+    // The engine reports every change of the piston's own power level here. For the
+    // piston that is a block update, as in Java, so it is flagged like a neighbor
+    // update: the next onTick poll takes a fresh quasi reading. The reading taken
+    // at the moment normal power flips can still be stale (the quasi source reads
+    // on for a tick after the piston's own reading dropped to 0), and nothing else
+    // would correct it until some other update arrived. Only a change of the
+    // piston's own power counts, so a piston that merely sits next to a changing
+    // circuit (a displaced piston) is not updated: BUD stays.
     onRedstoneUpdate(event) {
       guard(() => {
         const block = event.block;
@@ -981,6 +986,9 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
           `${keyOf(block)} redstone update: ${event.previousPowerLevel} -> ${event.powerLevel}, ` +
             `getRedstonePower now ${block.getRedstonePower()}`
         );
+        const rec = getPiston(block, "redstone update");
+        rec.neighborChanged = true;
+        persist(rec);
       });
     },
 
