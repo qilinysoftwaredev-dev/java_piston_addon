@@ -624,6 +624,23 @@ function pollQuasi(rec, block) {
   sampleQuasi(block, rec, "neighbor update");
 }
 
+/**
+ * True when a neighbor change is this piston's own head appearing or
+ * disappearing in its front cell: the change is in the front direction and the
+ * new or the previous permutation is the arm block facing the way the piston
+ * points. Everything else is a real update, including a block placed, broken,
+ * pushed or pulled in the front cell and the arms of other pistons. The engine
+ * reports one entry per direction per tick (the permutation before the first
+ * change and after the last), so a head change that merges with a real change
+ * in the same tick still counts as the head.
+ */
+function isOwnHeadChange(change, front) {
+  if (String(change.direction).toLowerCase() !== front) return false;
+  const isOwnArm = (permutation) =>
+    permutation?.type?.id === ARM_BLOCK_ID && facingOf(permutation) === front;
+  return isOwnArm(change.blockPermutation) || isOwnArm(change.previousPermutation);
+}
+
 // ---------------------------------------------------------------------------
 // Push / pull logic
 // ---------------------------------------------------------------------------
@@ -943,8 +960,10 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
         if (block.typeId !== PISTON_ID) return;
         const front = headOf(block.permutation);
         const changes = event.getChanges();
-        // Ignore updates caused by the piston's own head.
-        if (changes.every((change) => String(change.direction).toLowerCase() === front)) return;
+        // Ignore updates caused by the piston's own head (see isOwnHeadChange).
+        // Every other update counts, including other changes in the front
+        // cell. An empty change list is not ignored either.
+        if (changes.length > 0 && changes.every((change) => isOwnHeadChange(change, front))) return;
         const rec = getPiston(block, "neighbor update");
         rec.neighborChanged = true;
         persist(rec);
