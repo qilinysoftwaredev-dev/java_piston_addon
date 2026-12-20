@@ -951,6 +951,20 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
       });
     },
 
+    // DIAGNOSTIC (temporary): logs every redstone update the engine sends to a piston,
+    // to see whether one arrives when normal power turns off and what
+    // getRedstonePower reads at that moment. Does not change any behavior.
+    onRedstoneUpdate(event) {
+      guard(() => {
+        const block = event.block;
+        if (block.typeId !== PISTON_ID) return;
+        debug(
+          `${keyOf(block)} redstone update: ${event.previousPowerLevel} -> ${event.powerLevel}, ` +
+            `getRedstonePower now ${block.getRedstonePower()}`
+        );
+      });
+    },
+
     onPlayerInteract({ block, player }) {
       guard(() => {
         if (block.typeId !== PISTON_ID) return;
