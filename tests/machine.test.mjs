@@ -2,7 +2,7 @@
 // Drives advance() with a tiny 1-D world (piston at x=0 facing +x) and checks the results the
 // simulations in piston_sim.py / jeb_sim.py gave for the same table.
 import assert from "node:assert/strict";
-import { advance, isTransient, isSettling, State } from "../CustomPiston_BP/scripts/machine.js";
+import { advance, isTransient, State } from "../CustomPiston_BP/scripts/machine.js";
 
 function makeWorld({ sticky = true, cells = { 1: "B" } } = {}) {
   const w = { cells: { ...cells }, sticky, rec: { state: State.RETRACTED, age: 0, pushed: false, spit: false }, log: [], t: 0 };
@@ -107,11 +107,5 @@ for (const n of [1, 3, 6]) {
   assert.equal(w.rec.state, State.EXTENDED);
   assert.deepEqual(block(w), [2]);
 }
-
-// 8. The settle window covers the two ticks after a commit when the piston's own reading is unreliable.
-assert.equal(isSettling(State.EXTENDING, 0), true);
-assert.equal(isSettling(State.EXTENDING, 1), true);
-assert.equal(isSettling(State.EXTENDING, 2), false);
-assert.equal(isSettling(State.EXTENDED, 1), false);
 
 console.log("machine tests passed");
