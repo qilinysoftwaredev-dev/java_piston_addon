@@ -7,7 +7,7 @@
         "category": "items"
       },
       "states": {
-        "custom:extended": [false, true],
+        "custom:piston_state": ["retracted", "moving", "extended"],
         "custom:sticky": [false, true]
       },
       "traits": {
@@ -20,7 +20,7 @@
       "minecraft:geometry": {
         "identifier": "geometry.custom_piston_block",
         "bone_visibility": {
-          "head": "q.block_state('custom:extended') == false"
+          "head": "q.block_state('custom:piston_state') == 'retracted'"
         }
       },
       "minecraft:material_instances": {
@@ -98,7 +98,7 @@
         }
       },
       {
-        "condition": "q.block_state('custom:extended') == true",
+        "condition": "q.block_state('custom:piston_state') != 'retracted'",
         "components": {
           "minecraft:collision_box": [
             {

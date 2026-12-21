@@ -14,6 +14,10 @@
 //   RETRACTING age 2 : done -> RETRACTED
 //
 // A pulse of 1 or 2 game ticks therefore spits, 3 or more pulls.
+//
+// The piston block's own state (custom:piston_state: retracted / moving / extended) is written by
+// main.js along the way: moving from a commit until the head lands or is home, extended from the
+// landing until the next retract commit, retracted otherwise.
 
 export const State = Object.freeze({
   RETRACTED: "retracted",
@@ -27,14 +31,10 @@ export const State = Object.freeze({
 
 export const START_DELAY_TICKS = 1; // wait between noticing a change and committing the move
 export const MOVE_TICKS = 2; // ticks the arm takes; the move is settled after this many
-export const SETTLE_TICKS = 1; // ticks after a commit during which getRedstonePower is unreliable
+export const SETTLE_TICKS = 1; // ticks after a write to the piston's own block state during which getRedstonePower is unreliable
 
 const TRANSIENT = new Set([State.PENDING_EXTEND, State.EXTENDING, State.PENDING_RETRACT, State.RETRACTING]);
 export const isTransient = (state) => TRANSIENT.has(state);
-
-// Ticks after a commit in which the piston's own power reading must not be trusted.
-export const isSettling = (state, age) =>
-  (state === State.EXTENDING || state === State.RETRACTING) && age <= SETTLE_TICKS;
 
 /**
  * @param {{state: string, age: number, pushed: boolean, spit: boolean}} rec
