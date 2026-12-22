@@ -705,6 +705,7 @@ function cellInfo(block) {
   // Only a retracted piston can move; an extended one, and one that is still moving, is a moving block.
   if (id === PISTON_ID && pistonBlockState(block) !== PistonBlockState.RETRACTED) return { kind: "block" };
   if (block.hasComponent("minecraft:inventory")) return { kind: "block" };
+  if (id.endsWith("_glazed_terracotta")) return { kind: "normal", pushOnly: true };
   return { kind: "normal", sticky: STICKY_BLOCKS[id] };
 }
 
@@ -717,6 +718,21 @@ function resolve(piston, facing, extending) {
 /** Work out which blocks move (slime and honey drag their neighbors along) and whether the push is blocked. */
 function planPush(piston, facing) {
   return resolve(piston, facing, true);
+}
+
+/**
+ * Makes a moved observer emit its pulse: placing it by script does not count as
+ * being moved by a piston. Experimental, powered_bit may not drive the circuit.
+ */
+function pulseObserver(dimension, location) {
+  const set = (on) =>
+    guard(() => {
+      const block = blockAt(dimension, location);
+      if (block?.typeId !== "minecraft:observer") return;
+      block.setPermutation(block.permutation.withState("powered_bit", on));
+    });
+  system.runTimeout(() => set(true), 2);
+  system.runTimeout(() => set(false), 4);
 }
 
 /**
@@ -738,6 +754,7 @@ function moveStructure(dimension, plan, vector) {
   for (const { block, permutation, piston } of moved) {
     const destination = blockAt(dimension, add(block.location, vector));
     destination.setPermutation(permutation);
+    if (destination.typeId === "minecraft:observer") pulseObserver(dimension, destination.location);
     if (piston) movedPistons.push([block, destination]);
   }
   for (const [source, destination] of movedPistons) movePiston(source, destination);
