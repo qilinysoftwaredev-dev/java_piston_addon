@@ -30,11 +30,15 @@ import { resolveStructure } from "./structure.js";
 // ---------------------------------------------------------------------------
 
 const PISTON_ID = "custom:piston_block";
+const STICKY_PISTON_ID = "custom:sticky_piston_block";
 const ARM_BLOCK_ID = "custom:piston_arm_block";
 const ARM_ENTITY_ID = "custom:piston_arm";
+const DEBUG_STICK_ID = "debugstick:debug_stick"; // from the separate debug stick add-on
+
+const isPistonId = (id) => id === PISTON_ID || id === STICKY_PISTON_ID;
 
 const FACING_STATE = "minecraft:facing_direction";
-const STICKY_STATE = "custom:sticky";
+const STICKY_STATE = "custom:sticky"; // on the arm block only
 const FACING_PROPERTY = "custom:facing";
 
 // The piston block's own state, written along the way (see "State machine" below).
@@ -51,12 +55,13 @@ const PISTON_BLOCK_STATES = new Set(Object.values(PistonBlockState));
 // machine, so it survives world reloads and moves with the block.
 const DATA_COMPONENT = "minecraft:dynamic_properties";
 
-// Set to true to log power readings, state changes and checks (with the game
-// tick they happened on) to the content log.
-const DEBUG = true;
+// Debug mode is per piston (toggled with the debug stick, off by default). It
+// allows manual pushing/pulling and logs that piston's power readings, state
+// changes and checks to the content log. DEBUG_ALL logs every piston.
+const DEBUG_ALL = false;
 
-function debug(message) {
-  if (DEBUG) console.warn(`[custom piston @${system.currentTick}] ${message}`);
+function debug(rec, message) {
+  if (DEBUG_ALL || rec.debug) console.warn(`[custom piston @${system.currentTick}] ${message}`);
 }
 
 // An extension/retraction takes 3 game ticks from signal to completion,
@@ -128,6 +133,7 @@ const STICKY_BLOCKS = {
 // sources. Extend as needed.
 const NON_SOURCES = new Set([
   PISTON_ID,
+  STICKY_PISTON_ID,
   ARM_BLOCK_ID,
   "minecraft:piston",
   "minecraft:sticky_piston",
@@ -244,7 +250,7 @@ function pistonBlockState(block) {
 }
 
 function isSticky(block) {
-  return Boolean(block.permutation.getState(STICKY_STATE));
+  return block.typeId === STICKY_PISTON_ID;
 }
 
 function hasHead(block) {
@@ -258,7 +264,11 @@ function keyOf(block) {
 
 function pistonAt(dimension, location) {
   const block = dimension.getBlock(location);
-  return block && block.typeId === PISTON_ID ? block : undefined;
+  return block && isPistonId(block.typeId) ? block : undefined;
+}
+
+function heldItemId(player) {
+  return player.getComponent("minecraft:equippable")?.getEquipment("Mainhand")?.typeId;
 }
 
 function destroyBlock(block) {
@@ -300,7 +310,10 @@ function newUid() {
 //             without it; a piston moved by another piston takes one quasi
 //             reading when it arrives (Java checks power on arrival).
 //   nbr:      a neighbor update arrived, the next poll takes a quasi reading
-//   manual:   toggled by right clicking, handy for testing without redstone
+//   manual:   toggled by right clicking while debug mode is on, handy for
+//             testing without redstone
+//   debug:    debug mode, toggled with the debug stick. Stays with a piston
+//             that another piston moves.
 //   uid:      identifies this piston's incarnation, so a cached record is
 //             dropped when another piston took its position
 //   armId:    id of the arm entity while one exists
@@ -331,6 +344,7 @@ function newRecord(block, key) {
     quasi: false,
     neighborChanged: false,
     manual: false,
+    debug: false,
     uid: newUid(),
     armId: "",
     entity: undefined,
@@ -369,6 +383,7 @@ function readData(block) {
       quasi: flag("quasi"),
       neighborChanged: flag("nbr"),
       manual: flag("manual"),
+      debug: flag("debug"),
       uid: typeof uid === "string" && uid ? uid : newUid(),
       armId: typeof armId === "string" ? armId : "",
     },
@@ -377,6 +392,10 @@ function readData(block) {
 
 function readArrived(block) {
   return dataComponent(block)?.get("arrived") === true;
+}
+
+function readDebug(block) {
+  return dataComponent(block)?.get("debug") === true;
 }
 
 function writeData(block, rec) {
@@ -391,19 +410,21 @@ function writeData(block, rec) {
   p.set("quasi", rec.quasi);
   p.set("nbr", rec.neighborChanged);
   p.set("manual", rec.manual);
+  p.set("debug", rec.debug);
   p.set("uid", rec.uid);
   p.set("armId", rec.armId);
   p.set("arrived", false);
 }
 
 /** Resets the saved data. An empty state reads as a fresh block, the empty uid never matches a cached record. */
-function clearData(block, arrived = false) {
+function clearData(block, arrived = false, debugMode = false) {
   const p = dataComponent(block);
   if (!p) return;
   p.set("state", "");
   p.set("armId", "");
   p.set("uid", "");
   p.set("arrived", arrived);
+  p.set("debug", debugMode);
 }
 
 /** Writes the record to the block entity. Best effort: the in memory record stays authoritative. */
@@ -413,7 +434,7 @@ function persist(rec) {
     const block = pistonAt(rec.dimension, rec.location);
     if (block) writeData(block, rec);
   } catch (error) {
-    debug(`${rec.key} could not save its data: ${error}`);
+    debug(rec, `${rec.key} could not save its data: ${error}`);
   }
 }
 
@@ -451,11 +472,11 @@ function initialState(block, rec) {
   }
   const facing = headOf(block.permutation);
   if (tryPlaceHead(block, facing)) {
-    debug(`${keyOf(block)} was ${pistonBlockState(block)} without a head, head placed again`);
+    debug(rec, `${keyOf(block)} was ${pistonBlockState(block)} without a head, head placed again`);
     setPistonBlockState(block, rec, PistonBlockState.EXTENDED);
     return State.EXTENDED;
   }
-  debug(`${keyOf(block)} was ${pistonBlockState(block)} without a head and the cell is taken, retracting`);
+  debug(rec, `${keyOf(block)} was ${pistonBlockState(block)} without a head and the cell is taken, retracting`);
   setPistonBlockState(block, rec, PistonBlockState.RETRACTED);
   return State.RETRACTED;
 }
@@ -480,7 +501,7 @@ function getPiston(block, source = "unknown") {
   if (stored.available && stored.data) {
     // Loaded from the block entity: the state machine just carries on.
     Object.assign(rec, stored.data);
-    debug(`${key} loaded from its block entity: ${rec.state}, age ${rec.age}`);
+    debug(rec, `${key} loaded from its block entity: ${rec.state}, age ${rec.age}`);
     persist(rec);
     return rec;
   }
@@ -491,9 +512,11 @@ function getPiston(block, source = "unknown") {
     );
   }
   const arrived = stored.available && readArrived(block);
+  rec.debug = readDebug(block);
   rec.normal = isNormallyPowered(block, headOf(block.permutation));
   if (arrived) rec.quasi = isQuasiPowered(block);
   debug(
+    rec,
     `${key} new piston record from ${source}: normal ${rec.normal}, ` +
       `${arrived ? `quasi ${rec.quasi} (arrived)` : "quasi not read"}`
   );
@@ -514,17 +537,18 @@ function cleanupPiston(block) {
 }
 
 /**
- * A piston pushed or pulled by another piston leaves its data behind: it
- * re-initialises from the world, which also drops an extension it had queued.
+ * A piston pushed or pulled by another piston leaves its data behind (except
+ * its debug mode): it re-initialises from the world, which also drops an
+ * extension it had queued.
  * Bookkeeping only, and it must never throw: call it after the blocks have
  * moved so a failure here cannot leave half a push behind (a piston left at its
  * old position as well as the new one).
  */
-function movePiston(source, destination) {
+function movePiston(source, destination, debugMode) {
   try {
     cleanupPiston(source);
     cleanupPiston(destination);
-    clearData(destination, true);
+    clearData(destination, true, debugMode);
   } catch (error) {
     console.warn(`[custom piston] could not reset a moved piston's data: ${error}`);
   }
@@ -620,7 +644,7 @@ function isQuasiPowered(block) {
 }
 
 function wantsExtended(rec) {
-  return rec.manual || rec.normal || rec.quasi;
+  return (rec.debug && rec.manual) || rec.normal || rec.quasi;
 }
 
 /** Takes a fresh quasi reading. Returns true when it changed. */
@@ -628,9 +652,9 @@ function sampleQuasi(block, rec, reason) {
   const sources = quasiSources(block);
   const quasi = sources.length > 0;
   if (quasi === rec.quasi) return false;
-  if (DEBUG) {
+  if (DEBUG_ALL || rec.debug) {
     const from = quasi ? `: ${sources.map((s) => `${s.name} ${s.id} ${s.power}`).join(", ")}` : "";
-    debug(`${rec.key} quasi ${rec.quasi} -> ${quasi} (${reason}${from})`);
+    debug(rec, `${rec.key} quasi ${rec.quasi} -> ${quasi} (${reason}${from})`);
   }
   rec.quasi = quasi;
   persist(rec);
@@ -647,9 +671,9 @@ function sampleQuasi(block, rec, reason) {
 function sampleNormal(block, rec, reason, { refreshQuasi = true, settling = false } = {}) {
   const normal = isNormallyPowered(block, headOf(block.permutation), settling);
   if (normal === rec.normal) return false;
-  if (DEBUG) {
+  if (DEBUG_ALL || rec.debug) {
     const text = typeof reason === "function" ? reason() : reason;
-    debug(`${rec.key} normal ${rec.normal} -> ${normal} (${text}${settling ? ", neighbor scan while settling" : ""})`);
+    debug(rec, `${rec.key} normal ${rec.normal} -> ${normal} (${text}${settling ? ", neighbor scan while settling" : ""})`);
   }
   rec.normal = normal;
   persist(rec);
@@ -703,7 +727,7 @@ function cellInfo(block) {
   if (block.isLiquid || DESTROYED_WHEN_PUSHED.has(id)) return { kind: "destroy" };
   if (IMMOVABLE.has(id) || id === ARM_BLOCK_ID) return { kind: "block" };
   // Only a retracted piston can move; an extended one, and one that is still moving, is a moving block.
-  if (id === PISTON_ID && pistonBlockState(block) !== PistonBlockState.RETRACTED) return { kind: "block" };
+  if (isPistonId(id) && pistonBlockState(block) !== PistonBlockState.RETRACTED) return { kind: "block" };
   if (block.hasComponent("minecraft:inventory")) return { kind: "block" };
   if (id.endsWith("_glazed_terracotta")) return { kind: "normal", pushOnly: true };
   return { kind: "normal", sticky: STICKY_BLOCKS[id] };
@@ -747,17 +771,18 @@ function moveStructure(dimension, plan, vector) {
   }
   const moved = plan.push.map((pos) => {
     const block = blockAt(dimension, pos);
-    return { block, permutation: block.permutation, piston: block.typeId === PISTON_ID };
+    const piston = isPistonId(block.typeId);
+    return { block, permutation: block.permutation, piston, debugMode: piston && readDebug(block) };
   });
   for (const { block } of moved) block.setType(AIR);
   const movedPistons = [];
-  for (const { block, permutation, piston } of moved) {
+  for (const { block, permutation, piston, debugMode } of moved) {
     const destination = blockAt(dimension, add(block.location, vector));
     destination.setPermutation(permutation);
     if (destination.typeId === "minecraft:observer") pulseObserver(dimension, destination.location);
-    if (piston) movedPistons.push([block, destination]);
+    if (piston) movedPistons.push([block, destination, debugMode]);
   }
-  for (const [source, destination] of movedPistons) movePiston(source, destination);
+  for (const [source, destination, debugMode] of movedPistons) movePiston(source, destination, debugMode);
 }
 
 /** Sticky retraction: pull the block behind the head's cell (and whatever sticks to it) one step toward the piston. */
@@ -835,7 +860,7 @@ function enter(rec, state) {
   rec.state = state;
   rec.age = 0;
   persist(rec);
-  debug(`${rec.key} ${previous} -> ${state}`);
+  debug(rec, `${rec.key} ${previous} -> ${state}`);
 }
 
 /**
@@ -857,7 +882,7 @@ function step(rec) {
   rec.spit = next.spit;
   if (next.state !== rec.state) {
     if (next.state === State.BLOCKED) {
-      debug(`${rec.key} push blocked, waiting for the power to change or the way to clear`);
+      debug(rec, `${rec.key} push blocked, waiting for the power to change or the way to clear`);
     }
     enter(rec, next.state);
   }
@@ -895,7 +920,7 @@ function glide(rec, piston, facing) {
   const from = extending ? cellOrigin(piston) : cellOrigin(piston, step);
   const to = extending ? cellOrigin(piston, step) : cellOrigin(piston);
   if (!currentArm(rec)) {
-    debug(`${rec.key} arm entity lost, spawning it again`);
+    debug(rec, `${rec.key} arm entity lost, spawning it again`);
     spawnArm(rec, piston, from, facing);
     persist(rec);
   }
@@ -905,10 +930,10 @@ function glide(rec, piston, facing) {
 /** The head lands. It is only visual: a lost arm entity does not matter. */
 function placeHead(rec, piston, facing) {
   clearArm(rec);
-  if (!tryPlaceHead(piston, facing)) debug(`${rec.key} head cell is taken, no head placed`);
+  if (!tryPlaceHead(piston, facing)) debug(rec, `${rec.key} head cell is taken, no head placed`);
   setPistonBlockState(piston, rec, PistonBlockState.EXTENDED);
   persist(rec);
-  debug(`${rec.key} extend done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}, pushed ${rec.pushed}`);
+  debug(rec, `${rec.key} extend done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}, pushed ${rec.pushed}`);
 }
 
 /**
@@ -923,7 +948,7 @@ function doRetract(rec, piston, facing) {
   if (head?.typeId === ARM_BLOCK_ID) head.setType(AIR);
   clearArm(rec); // an unfinished extension animation
   setPistonBlockState(piston, rec, PistonBlockState.MOVING);
-  debug(`${rec.key} retract: ${!sticky ? "plain piston" : rec.spit ? "spit, no pull" : "pulling"}`);
+  debug(rec, `${rec.key} retract: ${!sticky ? "plain piston" : rec.spit ? "spit, no pull" : "pulling"}`);
   if (sticky && !rec.spit) pullStructure(piston, facing);
   rec.pushed = false;
   rec.spit = false;
@@ -936,7 +961,7 @@ function finishRetract(rec, piston) {
   clearArm(rec);
   setPistonBlockState(piston, rec, PistonBlockState.RETRACTED);
   persist(rec);
-  debug(`${rec.key} retract done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}`);
+  debug(rec, `${rec.key} retract done: normal ${rec.normal}, quasi ${rec.quasi}, manual ${rec.manual}`);
 }
 
 /**
@@ -963,7 +988,7 @@ function resync(rec, reason) {
   rec.pushed = false;
   rec.spit = false;
   const next = initialState(block, rec);
-  debug(`${rec.key} resync (${reason}) -> ${next}`);
+  debug(rec, `${rec.key} resync (${reason}) -> ${next}`);
   enter(rec, next);
 }
 
@@ -980,7 +1005,7 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
     // misses pulses shorter than the interval.
     onTick({ block }) {
       guard(() => {
-        if (block.typeId !== PISTON_ID) return;
+        if (!isPistonId(block.typeId)) return;
         const rec = getPiston(block, "tick");
         // The piston wrote its own block state last tick: its own reading is unreliable now.
         const settling = rec.settle > 0;
@@ -1012,7 +1037,7 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
     // Quasi power is not checked here: the piston starts without it.
     onPlace({ block }) {
       guard(() => {
-        if (block.typeId !== PISTON_ID) return;
+        if (!isPistonId(block.typeId)) return;
         const rec = getPiston(block, "placement");
         sampleNormal(block, rec, "placement", { refreshQuasi: false });
       });
@@ -1024,7 +1049,7 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
     onNeighborChanged(event) {
       guard(() => {
         const block = event.block;
-        if (block.typeId !== PISTON_ID) return;
+        if (!isPistonId(block.typeId)) return;
         const front = headOf(block.permutation);
         const changes = event.getChanges();
         // Ignore updates caused by the piston's own head (see isOwnHeadChange).
@@ -1048,32 +1073,35 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
     onRedstoneUpdate(event) {
       guard(() => {
         const block = event.block;
-        if (block.typeId !== PISTON_ID) return;
+        if (!isPistonId(block.typeId)) return;
+        const rec = getPiston(block, "redstone update");
         debug(
+          rec,
           `${keyOf(block)} redstone update: ${event.previousPowerLevel} -> ${event.powerLevel}, ` +
             `getRedstonePower now ${block.getRedstonePower()}`
         );
-        const rec = getPiston(block, "redstone update");
         rec.neighborChanged = true;
         persist(rec);
       });
     },
 
+    // With the debug stick: toggles this piston's debug mode. With anything
+    // else, and only while debug mode is on: toggles manual power. Sneaking is
+    // left alone (the stick uses it for copy/paste).
     onPlayerInteract({ block, player }) {
       guard(() => {
-        if (block.typeId !== PISTON_ID) return;
+        if (!isPistonId(block.typeId) || !player || player.isSneaking) return;
         const rec = getPiston(block, "interact");
-        if (isBusy(rec)) return;
 
-        if (player?.isSneaking && pistonBlockState(block) === PistonBlockState.RETRACTED) {
-          const nextSticky = !isSticky(block);
-          block.setPermutation(block.permutation.withState(STICKY_STATE, nextSticky));
-          rec.settle = SETTLE_TICKS;
+        if (heldItemId(player) === DEBUG_STICK_ID) {
+          rec.debug = !rec.debug;
+          if (!rec.debug) rec.manual = false;
           persist(rec);
-          player.onScreenDisplay?.setActionBar(`Piston Mode: ${nextSticky ? "Sticky" : "Normal"}`);
+          player.onScreenDisplay?.setActionBar(`Piston debug: ${rec.debug ? "ON" : "OFF"}`);
           return;
         }
 
+        if (!rec.debug || isBusy(rec)) return;
         // The next onTick acts on it.
         rec.manual = !rec.manual;
         persist(rec);
@@ -1096,7 +1124,7 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
       guard(() => {
         const facing = facingOf(brokenBlockPermutation);
         const base = block.offset(scale(DIRECTIONS[facing], -1));
-        if (!base || base.typeId !== PISTON_ID) return;
+        if (!base || !isPistonId(base.typeId)) return;
         cleanupPiston(base);
         destroyBlock(base);
       });
