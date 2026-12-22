@@ -25,6 +25,7 @@ fs.writeFileSync(
   `
 const m = globalThis.__mock;
 const k = (x, y, z) => x + "," + y + "," + z;
+const isPiston = (id) => id === "custom:piston_block" || id === "custom:sticky_piston_block";
 const perm = (typeId, states = {}) => ({ typeId, states, getState: (n) => states[n], withState: (n, v) => perm(typeId, { ...states, [n]: v }) });
 export const BlockPermutation = { resolve: (id, states) => perm(id, states) };
 export const system = {
@@ -56,11 +57,11 @@ export function block(x, y, z) {
       const was = cell().typeId;
       if (p.typeId !== was) m.props.delete(key); // a new block gets a new block entity
       m.cells.set(key, p);
-      if (p.typeId === "custom:piston_block" && was === p.typeId) m.quirkUntil = m.tick + 1;
+      if (isPiston(p.typeId) && was === p.typeId) m.quirkUntil = m.tick + 1;
     },
     setType(id) { this.setPermutation(perm(id)); if (id === "minecraft:air") m.cells.delete(key); },
     getComponent(name) {
-      if (name !== "minecraft:dynamic_properties" || this.typeId !== "custom:piston_block") return undefined;
+      if (name !== "minecraft:dynamic_properties" || !isPiston(this.typeId)) return undefined;
       if (!m.props.has(key)) m.props.set(key, new Map());
       const p = m.props.get(key);
       return { get: (n) => p.get(n), set: (n, v) => void p.set(n, v) };
@@ -68,7 +69,7 @@ export function block(x, y, z) {
     getRedstonePower() {
       if (this.typeId === "minecraft:lever") return m.powered ? 15 : 0;
       if (this.typeId === "minecraft:powered_repeater") return 15;
-      if (this.typeId === "custom:piston_block") return m.tick <= m.quirkUntil ? undefined : (m.powered ? 15 : 0);
+      if (isPiston(this.typeId)) return m.tick <= m.quirkUntil ? undefined : (m.powered ? 15 : 0);
       return undefined;
     },
   };
@@ -89,7 +90,7 @@ const typeAt = (x, y = 0, z = 0) => mock.cells.get(`${x},${y},${z}`)?.typeId;
 
 function setup({ stone = true } = {}) {
   mock.tick = 0; mock.powered = false; mock.cells.clear(); mock.props.clear(); mock.entities.length = 0; mock.quirkUntil = -1; logs.length = 0;
-  mock.cells.set("0,0,0", lib.BlockPermutation.resolve("custom:piston_block", { "minecraft:facing_direction": "west", "custom:sticky": true, [STATE]: "retracted" }));
+  mock.cells.set("0,0,0", lib.BlockPermutation.resolve("custom:sticky_piston_block", { "minecraft:facing_direction": "west", [STATE]: "retracted" }));
   mock.cells.set("-1,0,0", lib.BlockPermutation.resolve("minecraft:lever"));
   if (stone) mock.cells.set("1,0,0", lib.BlockPermutation.resolve("minecraft:stone"));
 }
@@ -214,6 +215,28 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
   // cardinal_direction runs from the output side to the input side: "south" outputs north, into the block.
   assert.equal(run("north"), "retracted", "a repeater pointing away from the block above does not power the piston\n" + logs.join("\n"));
   assert.equal(run("south"), "extended", "a repeater pointing into the block above powers the piston\n" + logs.join("\n"));
+}
+
+// Right clicking only moves a piston in debug mode, which the debug stick toggles (off by default).
+{
+  setup();
+  const player = (item) => ({ isSneaking: false, getComponent: () => ({ getEquipment: () => item && { typeId: item } }) });
+  const click = (item) => comp.onPlayerInteract({ block: lib.block(0, 0, 0), player: player(item) });
+  let t = 0;
+  const run = () => {
+    for (let i = 0; i < 10; i++) {
+      mock.tick = t++;
+      comp.onTick({ block: lib.block(0, 0, 0) });
+    }
+    return mock.cells.get("0,0,0").getState(STATE);
+  };
+  click();
+  assert.equal(run(), "retracted", "no manual push without debug mode");
+  click("debugstick:debug_stick");
+  click();
+  assert.equal(run(), "extended", "manual push in debug mode\n" + logs.join("\n"));
+  click("debugstick:debug_stick");
+  assert.equal(run(), "retracted", "turning debug mode off drops manual power\n" + logs.join("\n"));
 }
 
 console.warn = origWarn;
