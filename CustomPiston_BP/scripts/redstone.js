@@ -6,18 +6,23 @@
 // is wrong for both normal powering and quasi-connectivity. outputPower() adds the missing
 // direction: `toward` is the direction from the source to the cell it would power.
 //
-// Anything not listed here (levers, buttons, redstone blocks, pressure plates, daylight
-// detectors, ...) powers every side, like in Java. Known gaps: a solid block that is itself
-// strongly powered is not treated as a source.
+// Conducting blocks (stone, redstone lamps, ...) pass on the strong power they receive, like in
+// Java: a button on a lamp powers the pistons next to the lamp. Their own reading is not used
+// (a lamp reports what it receives, plain blocks report nothing).
+//
+// Anything else not listed here (redstone blocks, daylight detectors, ...) powers every side.
+// Known gap: tripwire hooks and lightning rods do not strongly power their block.
 //
 // It imports nothing from the game, so tests/redstone.test.mjs can run it with plain node.
 // The block-state names are the Bedrock ones, they can be checked with the debug log.
 
-import { DIRECTIONS, HORIZONTAL, OPPOSITE } from "./directions.js";
+import { DIRECTIONS, DIRECTION_NAMES, HORIZONTAL, OPPOSITE } from "./directions.js";
 
 const CARDINAL = "minecraft:cardinal_direction"; // repeater, comparator: from the output side to the input side
 const FACING = "minecraft:facing_direction"; // observer: the way its face points, the output is on the back
 const TORCH_FACING = "torch_facing_direction"; // top, west, east, north, south or unknown: the side it is attached to
+// Buttons: the way they point, away from the block they are on.
+const BUTTON_FACES = ["down", "up", "north", "south", "west", "east"];
 
 const strip = (id) => (id.startsWith("minecraft:") ? id.slice("minecraft:".length) : id);
 const isWire = (id) => id === "redstone_wire";
@@ -25,6 +30,7 @@ const isRepeater = (id) => id.endsWith("repeater");
 const isComparator = (id) => id.endsWith("comparator");
 const isObserver = (id) => id === "observer";
 const isTorch = (id) => id.endsWith("redstone_torch");
+const isLamp = (id) => id.endsWith("redstone_lamp");
 
 // Redstone dust connects sideways to these.
 const SIGNAL_SOURCE =
@@ -32,7 +38,7 @@ const SIGNAL_SOURCE =
 
 // Solid blocks that do not conduct redstone power. Approximation, extend as needed.
 const NON_CONDUCTOR =
-  /glass|leaves|(^|_)ice$|slime|honey|glowstone|sea_lantern|piston|slab|stairs|fence|_wall$|trapdoor|hopper|chest|cauldron|(^|_)bed$|lantern|sculk_sensor|mob_spawner|scaffolding/;
+  /^tnt$|glass|leaves|(^|_)ice$|slime|honey|glowstone|sea_lantern|piston|slab|stairs|fence|_wall$|trapdoor|hopper|chest|cauldron|(^|_)bed$|lantern|sculk_sensor|mob_spawner|scaffolding/;
 
 function stateOf(block, name) {
   try {
@@ -127,13 +133,58 @@ export function outputsToward(source, toward) {
   return true;
 }
 
+/** Does `source` strongly power a conducting block on its `toward` side? */
+function stronglyPowers(source, toward) {
+  const id = strip(source.typeId);
+  if (isRepeater(id) || isComparator(id) || isObserver(id) || isWire(id)) return outputsToward(source, toward);
+  if (isTorch(id)) return toward === "up";
+  if (id.endsWith("_pressure_plate") || id === "detector_rail" || id === "trapped_chest" || id === "lectern") {
+    return toward === "down";
+  }
+  if (id.endsWith("_button")) {
+    const value = stateOf(source, "facing_direction") ?? stateOf(source, "minecraft:block_face");
+    const face = typeof value === "number" ? BUTTON_FACES[value] : value;
+    return face in OPPOSITE ? toward === OPPOSITE[face] : true;
+  }
+  if (id === "lever") {
+    const value = stateOf(source, "lever_direction");
+    if (typeof value !== "string") return true;
+    if (value.startsWith("up_")) return toward === "down"; // standing on the floor
+    if (value.startsWith("down_")) return toward === "up"; // hanging from the ceiling
+    return toward === OPPOSITE[value];
+  }
+  return false;
+}
+
+/** The strong power a conducting block receives from its neighbors, which it passes on to every side. */
+function strongPowerInto(block) {
+  let best = 0;
+  for (const name of DIRECTION_NAMES) {
+    const source = neighborOf(block, name);
+    if (!source || source.isAir) continue;
+    const power = source.getRedstonePower() ?? 0;
+    if (power > best && stronglyPowers(source, OPPOSITE[name])) best = power;
+  }
+  return best;
+}
+
+function passesPowerOn(block) {
+  const id = strip(block.typeId);
+  if (SIGNAL_SOURCE.test(id) || isWire(id) || isTorch(id)) return false;
+  if (isRepeater(id) || isComparator(id) || isObserver(id)) return false;
+  return isLamp(id) || isConductor(block);
+}
+
 /**
- * Power `source` feeds into the cell on its `toward` side: 0 for air, for blocks in `nonSources`
- * (consumers: block.getRedstonePower reports what they *receive*), for blocks without power and
- * for directional components that point elsewhere.
+ * Power `source` feeds into the cell on its `toward` side. A conducting block passes on the
+ * strong power it receives. Otherwise 0 for air, for blocks in `nonSources` (consumers:
+ * block.getRedstonePower reports what they *receive*), for blocks without power and for
+ * directional components that point elsewhere.
  */
 export function outputPower(source, toward, nonSources) {
-  if (!source || source.isAir || nonSources?.has(source.typeId)) return 0;
+  if (!source || source.isAir) return 0;
+  if (passesPowerOn(source)) return strongPowerInto(source);
+  if (nonSources?.has(source.typeId)) return 0;
   const power = source.getRedstonePower() ?? 0;
   if (power <= 0) return 0;
   return outputsToward(source, toward) ? power : 0;

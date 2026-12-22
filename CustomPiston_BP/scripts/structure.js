@@ -5,12 +5,15 @@
 //
 // It imports nothing from the game. main.js describes each cell through world.at(pos):
 //
-//   { kind: "air" | "normal" | "destroy" | "block", sticky?: "slime" | "honey" }
+//   { kind: "air" | "normal" | "destroy" | "block", sticky?: "slime" | "honey", pushOnly?: true }
 //
 //   air      nothing there, ends a line
 //   normal   can be pushed or pulled
 //   destroy  is destroyed (drops) when something is pushed into it, but never moved
 //   block    cannot move: obsidian, extended pistons, containers, the world edge, ...
+//
+//   pushOnly (glazed terracotta) moves only when something pushes into it along the line of
+//            movement: it is never pulled, and slime and honey do not drag it.
 
 import { DIRECTIONS, DIRECTION_NAMES, OPPOSITE, add, scale, axisOf } from "./directions.js";
 
@@ -51,9 +54,11 @@ export function resolveStructure(world, pistonPos, facing, extending) {
   const toDestroy = [];
   const indexOf = (pos) => toPush.findIndex((p) => same(p, pos));
 
-  // PistonBaseBlock.isPushable
-  const pushable = (cell, allowDestroy) =>
-    cell.kind === "air" || cell.kind === "normal" || (cell.kind === "destroy" && allowDestroy);
+  // PistonBaseBlock.isPushable. `along`: the movement is straight into the block (PUSH_ONLY).
+  const pushable = (cell, allowDestroy, along) => {
+    if (cell.pushOnly) return along;
+    return cell.kind === "air" || cell.kind === "normal" || (cell.kind === "destroy" && allowDestroy);
+  };
   const isSticky = (cell) => Boolean(cell.sticky);
   const canStickToEachOther = (a, b) => {
     if (a.sticky === "honey" && b.sticky === "slime") return false;
@@ -69,10 +74,10 @@ export function resolveStructure(world, pistonPos, facing, extending) {
     toPush.push(...head, ...tail, ...middle);
   }
 
-  function addBlockLine(origin) {
+  function addBlockLine(origin, along) {
     let cell = at(origin);
     if (cell.kind === "air") return true;
-    if (!pushable(cell, false)) return true; // does not stick, is just left behind
+    if (!pushable(cell, false, along)) return true; // does not stick, is just left behind
     if (same(origin, pistonPos)) return true;
     if (indexOf(origin) > -1) return true;
 
@@ -83,7 +88,7 @@ export function resolveStructure(world, pistonPos, facing, extending) {
       const pos = add(origin, scale(back, i));
       const previous = cell;
       cell = at(pos);
-      if (cell.kind === "air" || !canStickToEachOther(previous, cell) || !pushable(cell, false) || same(pos, pistonPos)) {
+      if (cell.kind === "air" || !canStickToEachOther(previous, cell) || !pushable(cell, false, false) || same(pos, pistonPos)) {
         break;
       }
       i += 1;
@@ -110,7 +115,7 @@ export function resolveStructure(world, pistonPos, facing, extending) {
       }
       cell = at(pos);
       if (cell.kind === "air") return true;
-      if (!pushable(cell, true) || same(pos, pistonPos)) return false;
+      if (!pushable(cell, true, true) || same(pos, pistonPos)) return false;
       if (cell.kind === "destroy") {
         toDestroy.push(pos);
         return true;
@@ -127,18 +132,18 @@ export function resolveStructure(world, pistonPos, facing, extending) {
     for (const name of DIRECTION_NAMES) {
       if (axisOf(name) === axisOf(pushDir)) continue;
       const pos = add(from, DIRECTIONS[name]);
-      if (canStickToEachOther(at(pos), cell) && !addBlockLine(pos)) return false;
+      if (canStickToEachOther(at(pos), cell) && !addBlockLine(pos, false)) return false;
     }
     return true;
   }
 
   const failed = { ok: false, push: [], destroy: [] };
   const start = at(startPos);
-  if (!pushable(start, false)) {
+  if (!pushable(start, false, extending)) {
     if (extending && start.kind === "destroy") return { ok: true, push: [], destroy: [startPos] };
     return failed;
   }
-  if (!addBlockLine(startPos)) return failed;
+  if (!addBlockLine(startPos, true)) return failed;
   for (let i = 0; i < toPush.length; i++) {
     const pos = toPush[i];
     if (isSticky(at(pos)) && !addBranchingBlocks(pos)) return failed;
