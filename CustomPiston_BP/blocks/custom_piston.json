@@ -100,6 +100,9 @@
       {
         "condition": "q.block_state('custom:piston_state') != 'retracted'",
         "components": {
+          "minecraft:movable": {
+            "movement_type": "immovable"
+          },
           "minecraft:collision_box": [
             {
               "min": [0, 4, 0],

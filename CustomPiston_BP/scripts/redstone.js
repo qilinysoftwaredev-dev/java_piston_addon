@@ -10,13 +10,15 @@
 // Java: a button on a lamp powers the pistons next to the lamp. Their own reading is not used
 // (a lamp reports what it receives, plain blocks report nothing).
 //
+// reachSignature() covers Java's longer update range, see there.
+//
 // Anything else not listed here (redstone blocks, daylight detectors, ...) powers every side.
 // Known gap: tripwire hooks and lightning rods do not strongly power their block.
 //
 // It imports nothing from the game, so tests/redstone.test.mjs can run it with plain node.
 // The block-state names are the Bedrock ones, they can be checked with the debug log.
 
-import { DIRECTIONS, DIRECTION_NAMES, HORIZONTAL, OPPOSITE } from "./directions.js";
+import { DIRECTIONS, DIRECTION_NAMES, HORIZONTAL, OPPOSITE, add } from "./directions.js";
 
 const CARDINAL = "minecraft:cardinal_direction"; // repeater, comparator: from the output side to the input side
 const FACING = "minecraft:facing_direction"; // observer: the way its face points, the output is on the back
@@ -36,9 +38,22 @@ const isLamp = (id) => id.endsWith("redstone_lamp");
 const SIGNAL_SOURCE =
   /^(lever|redstone_block|redstone_torch|unlit_redstone_torch|daylight_detector(_inverted)?|target|tripwire_hook|detector_rail|trapped_chest|lightning_rod|(calibrated_)?sculk_sensor|lectern|.*_button|.*_pressure_plate)$/;
 
-// Solid blocks that do not conduct redstone power. Approximation, extend as needed.
+// Redstone consumers that report the power they receive: never a source.
+const CONSUMER = /(_door|trapdoor|fence_gate)$|^(golden_rail|activator_rail|bell|hopper)$/;
+
+// Solid blocks that do not conduct redstone power. Approximation, extend as needed. Double slabs
+// are full blocks and do conduct (see isConductor).
 const NON_CONDUCTOR =
-  /^tnt$|glass|leaves|(^|_)ice$|slime|honey|glowstone|sea_lantern|piston|slab|stairs|fence|_wall$|trapdoor|hopper|chest|cauldron|(^|_)bed$|lantern|sculk_sensor|mob_spawner|scaffolding/;
+  /^tnt$|glass|leaves|^(frosted_)?ice$|slime|honey|glowstone|sea_lantern|piston|slab|stairs|fence|_wall$|_door$|trapdoor|hopper|chest|cauldron|(^|_)bed$|lantern|sculk_sensor|spawner|vault|beacon|copper_bulb|^bell$|scaffolding/;
+
+// The cells two blocks away from a piston.
+const TWO_AWAY = [];
+const isAdjacent = (v) => Math.abs(v.x) + Math.abs(v.y) + Math.abs(v.z) === 1;
+for (let x = -2; x <= 2; x++) {
+  for (let y = -2; y <= 2; y++) {
+    for (let z = -2; z <= 2; z++) if (Math.abs(x) + Math.abs(y) + Math.abs(z) === 2) TWO_AWAY.push({ x, y, z });
+  }
+}
 
 function stateOf(block, name) {
   try {
@@ -49,13 +64,15 @@ function stateOf(block, name) {
   }
 }
 
-function neighborOf(block, direction) {
+function blockOffset(block, offset) {
   try {
-    return block.offset(DIRECTIONS[direction]);
+    return block.offset(offset);
   } catch {
     return undefined;
   }
 }
+
+const neighborOf = (block, direction) => blockOffset(block, DIRECTIONS[direction]);
 
 function isSolid(block) {
   try {
@@ -66,7 +83,8 @@ function isSolid(block) {
 }
 
 function isConductor(block) {
-  return isSolid(block) && !NON_CONDUCTOR.test(strip(block.typeId));
+  const id = strip(block.typeId);
+  return isSolid(block) && (id.endsWith("double_slab") || !NON_CONDUCTOR.test(id));
 }
 
 // RedStoneWireBlock.shouldConnectTo: does dust connect to `block`, which lies in direction d from it?
@@ -98,12 +116,12 @@ function dustConnects(wire, d) {
 }
 
 // Dust powers the block below it, and the blocks it points at: a connection in that direction, or a
-// lone connection on the opposite side (a straight piece extends to both ends). A dot powers nothing sideways.
+// lone connection on the opposite side (a straight piece extends to both ends). Dust with no
+// connection at all is a plus that powers all four sides (Java's default; Bedrock has no dot).
 function dustPoints(wire, d) {
-  if (dustConnects(wire, d)) return true;
-  const opposite = OPPOSITE[d];
-  if (!dustConnects(wire, opposite)) return false;
-  return !HORIZONTAL.some((h) => h !== d && h !== opposite && dustConnects(wire, h));
+  const connected = HORIZONTAL.filter((h) => dustConnects(wire, h));
+  if (connected.length === 0 || connected.includes(d)) return true;
+  return connected.length === 1 && connected[0] === OPPOSITE[d];
 }
 
 /** Does `source` (a block that has power) feed it into the cell on its `toward` side? */
@@ -111,7 +129,9 @@ export function outputsToward(source, toward) {
   const id = strip(source.typeId);
 
   if (isRepeater(id) || isComparator(id)) {
-    if (id.startsWith("unpowered_")) return false;
+    // Bedrock may keep a lit comparator as unpowered_comparator with output_lit_bit set.
+    const lit = isComparator(id) && stateOf(source, "output_lit_bit") === true;
+    if (id.startsWith("unpowered_") && !lit) return false;
     const output = OPPOSITE[stateOf(source, CARDINAL)];
     return output ? toward === output : true;
   }
@@ -138,7 +158,13 @@ function stronglyPowers(source, toward) {
   const id = strip(source.typeId);
   if (isRepeater(id) || isComparator(id) || isObserver(id) || isWire(id)) return outputsToward(source, toward);
   if (isTorch(id)) return toward === "up";
-  if (id.endsWith("_pressure_plate") || id === "detector_rail" || id === "trapped_chest" || id === "lectern") {
+  if (
+    id.endsWith("_pressure_plate") ||
+    id.endsWith("sculk_sensor") ||
+    id === "detector_rail" ||
+    id === "trapped_chest" ||
+    id === "lectern"
+  ) {
     return toward === "down";
   }
   if (id.endsWith("_button")) {
@@ -157,11 +183,11 @@ function stronglyPowers(source, toward) {
 }
 
 /** The strong power a conducting block receives from its neighbors, which it passes on to every side. */
-function strongPowerInto(block) {
+function strongPowerInto(block, skip) {
   let best = 0;
   for (const name of DIRECTION_NAMES) {
     const source = neighborOf(block, name);
-    if (!source || source.isAir) continue;
+    if (!source || source.isAir || skip?.(source)) continue;
     const power = source.getRedstonePower() ?? 0;
     if (power > best && stronglyPowers(source, OPPOSITE[name])) best = power;
   }
@@ -177,15 +203,41 @@ function passesPowerOn(block) {
 
 /**
  * Power `source` feeds into the cell on its `toward` side. A conducting block passes on the
- * strong power it receives. Otherwise 0 for air, for blocks in `nonSources` (consumers:
- * block.getRedstonePower reports what they *receive*), for blocks without power and for
- * directional components that point elsewhere.
+ * strong power it receives. Otherwise 0 for air, for consumers (block.getRedstonePower reports
+ * what they *receive*; `nonSources` adds more), for blocks without power and for directional
+ * components that point elsewhere. Blocks for which `skip` is true (still being moved by a
+ * piston) feed nothing.
  */
-export function outputPower(source, toward, nonSources) {
-  if (!source || source.isAir) return 0;
-  if (passesPowerOn(source)) return strongPowerInto(source);
+export function outputPower(source, toward, nonSources, skip) {
+  if (!source || source.isAir || skip?.(source)) return 0;
+  if (CONSUMER.test(strip(source.typeId))) return 0;
+  if (passesPowerOn(source)) return strongPowerInto(source, skip);
   if (nonSources?.has(source.typeId)) return 0;
   const power = source.getRedstonePower() ?? 0;
   if (power <= 0) return 0;
   return outputsToward(source, toward) ? power : 0;
+}
+
+/**
+ * Java: components also update blocks that are not next to them. Dust and torches update
+ * everything within two blocks; levers, buttons, plates, repeaters, comparators and observers
+ * update around the block they strongly power. Bedrock only tells a piston about its six direct
+ * neighbors, so main.js watches this signature of the powered components two blocks away that
+ * would have updated the piston in Java (e.g. a lever on top of the block above it).
+ */
+export function reachSignature(piston, skip) {
+  let signature = "";
+  TWO_AWAY.forEach((offset, index) => {
+    const source = blockOffset(piston, offset);
+    if (!source || source.isAir || skip?.(source)) return;
+    const id = strip(source.typeId);
+    const reaches =
+      isWire(id) ||
+      isTorch(id) ||
+      DIRECTION_NAMES.some((d) => isAdjacent(add(offset, DIRECTIONS[d])) && stronglyPowers(source, d));
+    if (!reaches) return;
+    const power = source.getRedstonePower() ?? 0;
+    if (power > 0) signature += `${index}:${power};`;
+  });
+  return signature;
 }
