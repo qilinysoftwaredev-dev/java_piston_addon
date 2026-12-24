@@ -1,6 +1,6 @@
 // Run with:  node tests/main.smoke.test.mjs
 // Loads the real CustomPiston_BP/scripts/main.js against a tiny mock of @minecraft/server
-// (one sticky piston at x=0 facing +x, a lever behind it, a stone in front) and drives its
+// (mostly one sticky piston at x=0 facing +x, a lever behind it, a stone in front) and drives its
 // onTick handler. This catches wiring mistakes (undefined names, wrong state handling); it is
 // not a substitute for testing in the game.
 import assert from "node:assert/strict";
@@ -19,7 +19,7 @@ fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}');
 fs.writeFileSync(path.join(tmp, "node_modules/@minecraft/server/package.json"), '{"name":"@minecraft/server","type":"module","main":"index.js"}');
 
 // ---- mock of the parts of @minecraft/server that main.js touches ----
-const mock = (globalThis.__mock = { tick: 0, powered: false, cells: new Map(), props: new Map(), quirkUntil: -1, registered: undefined, entities: [] });
+const mock = (globalThis.__mock = { tick: 0, powered: false, cells: new Map(), props: new Map(), quirk: new Map(), registered: undefined, entities: [], drops: [] });
 fs.writeFileSync(
   path.join(tmp, "node_modules/@minecraft/server/index.js"),
   `
@@ -51,15 +51,20 @@ export function block(x, y, z) {
     get isAir() { return cell().typeId === "minecraft:air"; },
     isLiquid: false,
     offset: (v) => block(x + v.x, y + v.y, z + v.z),
-    above: () => block(x, y + 1, z),
-    hasComponent: () => false,
     setPermutation(p) {
       const was = cell().typeId;
       if (p.typeId !== was) m.props.delete(key); // a new block gets a new block entity
       m.cells.set(key, p);
-      if (isPiston(p.typeId) && was === p.typeId) m.quirkUntil = m.tick + 1;
+      if (isPiston(p.typeId) && was === p.typeId) m.quirk.set(key, m.tick + 1);
     },
-    setType(id) { this.setPermutation(perm(id)); if (id === "minecraft:air") m.cells.delete(key); },
+    setType(id) {
+      this.setPermutation(perm(id));
+      if (id !== "minecraft:air") return;
+      m.cells.delete(key);
+      // A rail loses its support and drops.
+      const above = k(x, y + 1, z);
+      if (m.cells.get(above)?.typeId === "minecraft:rail") { m.cells.delete(above); m.drops.push("rail"); }
+    },
     getComponent(name) {
       if (name !== "minecraft:dynamic_properties" || !isPiston(this.typeId)) return undefined;
       if (!m.props.has(key)) m.props.set(key, new Map());
@@ -67,10 +72,13 @@ export function block(x, y, z) {
       return { get: (n) => p.get(n), set: (n, v) => void p.set(n, v) };
     },
     getRedstonePower() {
-      if (this.typeId === "minecraft:lever") return m.powered ? 15 : 0;
-      if (this.typeId === "minecraft:powered_repeater") return 15;
-      if (isPiston(this.typeId)) return m.tick <= m.quirkUntil ? undefined : (m.powered ? 15 : 0);
-      return undefined;
+      // A lever follows its own "on" state, or else the test's global switch.
+      if (this.typeId === "minecraft:lever") return (cell().states.on ?? m.powered) ? 15 : 0;
+      if (["minecraft:redstone_block", "minecraft:powered_repeater", "minecraft:redstone_wire"].includes(this.typeId)) return 15;
+      if (!isPiston(this.typeId)) return undefined;
+      if (m.tick <= (m.quirk.get(key) ?? -1)) return undefined;
+      const sides = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      return sides.some(([a, b2, c]) => { const n = block(x + a, y + b2, z + c); return n.typeId === "minecraft:lever" && n.getRedstonePower() > 0; }) ? 15 : 0;
     },
   };
   return b;
@@ -81,18 +89,23 @@ export function block(x, y, z) {
 const lib = await import("file://" + path.join(tmp, "node_modules/@minecraft/server/index.js"));
 await import(pathToFileURL(path.join(tmp, "main.js")).href);
 const comp = mock.registered["custom:piston_toggle"];
+const armComp = mock.registered["custom:piston_arm"];
 const origWarn = console.warn;
 const logs = [];
 console.warn = (m) => logs.push(String(m));
 
 const STATE = "custom:piston_state";
 const typeAt = (x, y = 0, z = 0) => mock.cells.get(`${x},${y},${z}`)?.typeId;
+const stateAt = (x, y = 0, z = 0) => mock.cells.get(`${x},${y},${z}`)?.getState(STATE);
+const put = (key, id, states = {}) => mock.cells.set(key, lib.BlockPermutation.resolve(id, states));
+// `facing` is the block's facing state: the head points the opposite way.
+const putPiston = (key, facing) => put(key, "custom:sticky_piston_block", { "minecraft:facing_direction": facing, [STATE]: "retracted" });
 
 function setup({ stone = true } = {}) {
-  mock.tick = 0; mock.powered = false; mock.cells.clear(); mock.props.clear(); mock.entities.length = 0; mock.quirkUntil = -1; logs.length = 0;
-  mock.cells.set("0,0,0", lib.BlockPermutation.resolve("custom:sticky_piston_block", { "minecraft:facing_direction": "west", [STATE]: "retracted" }));
-  mock.cells.set("-1,0,0", lib.BlockPermutation.resolve("minecraft:lever"));
-  if (stone) mock.cells.set("1,0,0", lib.BlockPermutation.resolve("minecraft:stone"));
+  mock.tick = 0; mock.powered = false; mock.cells.clear(); mock.props.clear(); mock.entities.length = 0; mock.quirk.clear(); mock.drops.length = 0; logs.length = 0;
+  putPiston("0,0,0", "west");
+  put("-1,0,0", "minecraft:lever");
+  if (stone) put("1,0,0", "minecraft:stone");
 }
 const stoneAt = () => [...mock.cells].filter(([, p]) => p.typeId === "minecraft:stone").map(([key]) => +key.split(",")[0]);
 const runPulse = (n, ticks = 30) => {
@@ -109,16 +122,30 @@ for (let n = 1; n <= 6; n++) {
   runPulse(n);
   const expected = n <= 2 ? [2] : [1];
   assert.deepEqual(stoneAt(), expected, `${n}-tick pulse\n` + logs.join("\n"));
-  assert.equal(mock.cells.get("0,0,0").getState(STATE), "retracted", `${n}-tick pulse leaves the piston retracted`);
+  assert.equal(stateAt(0), "retracted", `${n}-tick pulse leaves the piston retracted`);
   assert.equal(mock.entities.filter((e) => e.valid).length, 0, "no arm entity is left behind");
+  assert.notEqual(typeAt(1), "custom:piston_arm_block", "no head is left behind");
 }
 
 // A held pulse ends extended with the head placed and the stone pushed, and stays that way: the
 // block state writes at the landing must not make the unreliable power reading retract it.
 runPulse(100, 20);
-assert.equal(mock.cells.get("1,0,0")?.typeId, "custom:piston_arm_block");
+assert.equal(typeAt(1), "custom:piston_arm_block");
 assert.deepEqual(stoneAt(), [2]);
-assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
+assert.equal(stateAt(0), "extended");
+
+// While the arm entity is on its way an invisible head already claims the front cell.
+{
+  setup();
+  const landed = [];
+  for (let t = 0; t < 5; t++) {
+    mock.tick = t;
+    mock.powered = true;
+    comp.onTick({ block: lib.block(0, 0, 0) });
+    if (typeAt(1) === "custom:piston_arm_block") landed.push(mock.cells.get("1,0,0").getState("custom:landed"));
+  }
+  assert.deepEqual(landed, [false, false, true, true], logs.join("\n"));
+}
 
 // The block state follows the movement: retracted, moving while the arm entity animates, extended
 // once the head landed, moving again while it slides home, retracted at the end.
@@ -129,7 +156,7 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
     mock.tick = t;
     mock.powered = t >= 1 && t < 8;
     comp.onTick({ block: lib.block(0, 0, 0) });
-    seen.push(mock.cells.get("0,0,0").getState(STATE));
+    seen.push(stateAt(0));
   }
   const compact = seen.filter((s, i) => i === 0 || s !== seen[i - 1]);
   assert.deepEqual(compact, ["retracted", "moving", "extended", "moving", "retracted"], seen.join(",") + "\n" + logs.join("\n"));
@@ -155,13 +182,11 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
 // Slime drags its neighbors along like Java: the stone on top and the one at the side come with it,
 // and a held pulse pushes all three, a 3-tick pulse pulls all three back.
 {
-  const stone = lib.BlockPermutation.resolve("minecraft:stone");
-  const slime = lib.BlockPermutation.resolve("minecraft:slime");
   const build = () => {
     setup({ stone: false });
-    mock.cells.set("1,0,0", slime);
-    mock.cells.set("1,1,0", stone);
-    mock.cells.set("1,0,1", stone);
+    put("1,0,0", "minecraft:slime");
+    put("1,1,0", "minecraft:stone");
+    put("1,0,1", "minecraft:stone");
   };
   const run = (n, ticks) => {
     for (let t = 0; t < ticks; t++) {
@@ -183,17 +208,167 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
 
   // An obsidian block next to the slime is simply left behind.
   build();
-  mock.cells.set("1,-1,0", lib.BlockPermutation.resolve("minecraft:obsidian"));
+  put("1,-1,0", "minecraft:obsidian");
   run(100, 20);
   assert.equal(typeAt(2), "minecraft:slime", "obsidian does not stop the slime");
   assert.equal(typeAt(1, -1), "minecraft:obsidian", "obsidian stays");
 
   // A stuck block that cannot move blocks the whole push.
   build();
-  mock.cells.set("2,1,0", lib.BlockPermutation.resolve("minecraft:obsidian"));
+  put("2,1,0", "minecraft:obsidian");
   run(100, 20);
   assert.equal(typeAt(1), "minecraft:slime", "blocked push leaves everything in place");
-  assert.equal(mock.cells.get("0,0,0").getState(STATE), "retracted");
+  assert.equal(stateAt(0), "retracted");
+}
+
+// Signs have a block entity: immovable. Doors are destroyed instead of moved.
+{
+  for (const [id, expected] of [["minecraft:standing_sign", "retracted"], ["minecraft:wooden_door", "extended"]]) {
+    setup({ stone: false });
+    put("1,0,0", id);
+    for (let t = 0; t < 10; t++) {
+      mock.tick = t;
+      mock.powered = true;
+      comp.onTick({ block: lib.block(0, 0, 0) });
+    }
+    assert.equal(stateAt(0), expected, id);
+    assert.equal(typeAt(2), undefined, `${id} is not moved`);
+  }
+}
+
+// A rail on a pushed block moves with it: no dropped item and no duplicate.
+{
+  setup({ stone: false });
+  putPiston("0,0,0", "down"); // head up
+  put("0,1,0", "minecraft:stone");
+  put("0,2,0", "minecraft:rail");
+  for (let t = 0; t < 10; t++) {
+    mock.tick = t;
+    mock.powered = true;
+    comp.onTick({ block: lib.block(0, 0, 0) });
+  }
+  assert.deepEqual([typeAt(0, 2), typeAt(0, 3)], ["minecraft:stone", "minecraft:rail"], logs.join("\n"));
+  assert.deepEqual(mock.drops, []);
+}
+
+// The head face takes no power.
+{
+  setup({ stone: false });
+  mock.cells.delete("-1,0,0");
+  put("1,0,0", "minecraft:lever");
+  for (let t = 0; t < 10; t++) {
+    mock.tick = t;
+    mock.powered = true;
+    comp.onTick({ block: lib.block(0, 0, 0) });
+  }
+  assert.equal(stateAt(0), "retracted", logs.join("\n"));
+  assert.equal(typeAt(1), "minecraft:lever", "the piston never fired into the lever");
+}
+
+// Java updates a piston when a lever on top of the block above it is flipped (no neighbor event
+// here), but not when a redstone block is put there: that one stays a BUD.
+{
+  for (const [source, expected] of [["minecraft:lever", "extended"], ["minecraft:redstone_block", "retracted"]]) {
+    setup({ stone: false });
+    put("0,1,0", "minecraft:glass");
+    if (source === "minecraft:lever") put("0,2,0", source, { on: false, lever_direction: "up_east_west" });
+    for (let t = 0; t < 12; t++) {
+      mock.tick = t;
+      if (t === 3) put("0,2,0", source, { on: true, lever_direction: "up_east_west" });
+      comp.onTick({ block: lib.block(0, 0, 0) });
+    }
+    assert.equal(stateAt(0), expected, source + "\n" + logs.join("\n"));
+  }
+}
+
+// A strongly or weakly powered block next to the piston powers it, steadily (no flicker).
+{
+  const cases = {
+    strong: () => {
+      put("0,-1,0", "minecraft:stone");
+      put("0,-2,0", "minecraft:lever", { on: true, lever_direction: "down_east_west" });
+    },
+    weak: () => {
+      put("0,0,1", "minecraft:stone");
+      put("0,1,1", "minecraft:redstone_wire");
+    },
+  };
+  for (const [name, build] of Object.entries(cases)) {
+    setup({ stone: false });
+    build();
+    const seen = [];
+    for (let t = 0; t < 20; t++) {
+      mock.tick = t;
+      comp.onTick({ block: lib.block(0, 0, 0) });
+      seen.push(stateAt(0));
+    }
+    const compact = seen.filter((s, i) => i === 0 || s !== seen[i - 1]);
+    assert.deepEqual(compact, ["retracted", "moving", "extended"], name + " powered block\n" + logs.join("\n"));
+  }
+}
+
+// Several pistons: the result does not depend on the order their ticks run in.
+const runPair = (build, keys, ticks, each) => {
+  const results = [];
+  for (const order of [keys, [...keys].reverse()]) {
+    setup({ stone: false });
+    mock.cells.clear();
+    build();
+    const snapshots = [];
+    for (let t = 0; t < ticks; t++) {
+      mock.tick = t;
+      mock.powered = true;
+      for (const [x, y, z] of order) comp.onTick({ block: lib.block(x, y, z) });
+      snapshots.push(each());
+    }
+    results.push(snapshots);
+  }
+  assert.deepEqual(results[0], results[1], "tick order changed the result\n" + logs.join("\n"));
+  return results[0];
+};
+
+// Two pistons facing each other across one empty cell: one extends, the other waits. No head is
+// shared or lost.
+{
+  const snapshots = runPair(
+    () => {
+      putPiston("0,0,0", "west");
+      put("-1,0,0", "minecraft:lever");
+      putPiston("2,0,0", "east");
+      put("3,0,0", "minecraft:lever");
+    },
+    [[0, 0, 0], [2, 0, 0]],
+    12,
+    () => [stateAt(0), stateAt(2), typeAt(1)]
+  );
+  assert.deepEqual(snapshots.at(-1), ["extended", "retracted", "custom:piston_arm_block"]);
+}
+
+// A block that one piston is still moving cannot be moved by a second one until it has arrived.
+{
+  const snapshots = runPair(
+    () => {
+      putPiston("0,0,0", "west");
+      put("-1,0,0", "minecraft:lever");
+      put("1,0,0", "minecraft:stone");
+      putPiston("2,0,1", "south"); // head north, into (2,0,0)
+      put("2,0,2", "minecraft:lever");
+    },
+    [[0, 0, 0], [2, 0, 1]],
+    12,
+    () => [typeAt(2, 0, 0), typeAt(2, 0, -1)]
+  );
+  const arrived = snapshots.findIndex(([a]) => a === "minecraft:stone");
+  const pushedOn = snapshots.findIndex(([, b]) => b === "minecraft:stone");
+  assert.equal(pushedOn - arrived, 3, "pushed on only after the 2-tick movement\n" + logs.join("\n"));
+}
+
+// A head whose piston disappeared removes itself.
+{
+  runPulse(100, 10);
+  mock.cells.delete("0,0,0");
+  armComp.onNeighborChanged({ block: lib.block(1, 0, 0) });
+  assert.equal(typeAt(1), undefined);
 }
 
 // Quasi-connectivity only counts components that really output into the block above the piston. A
@@ -202,7 +377,7 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
   const repeater = (cardinal) => lib.BlockPermutation.resolve("minecraft:powered_repeater", { "minecraft:cardinal_direction": cardinal });
   const run = (cardinal) => {
     setup({ stone: false });
-    mock.cells.set("0,1,0", lib.BlockPermutation.resolve("minecraft:stone")); // the block above the piston
+    put("0,1,0", "minecraft:stone"); // the block above the piston
     mock.cells.set("0,1,1", repeater(cardinal)); // south of it
     for (let t = 0; t < 12; t++) {
       mock.tick = t;
@@ -210,7 +385,7 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
       if (t === 1) comp.onNeighborChanged({ block: lib.block(0, 0, 0), getChanges: () => [] });
       comp.onTick({ block: lib.block(0, 0, 0) });
     }
-    return mock.cells.get("0,0,0").getState(STATE);
+    return stateAt(0);
   };
   // cardinal_direction runs from the output side to the input side: "south" outputs north, into the block.
   assert.equal(run("north"), "retracted", "a repeater pointing away from the block above does not power the piston\n" + logs.join("\n"));
@@ -228,7 +403,7 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
       mock.tick = t++;
       comp.onTick({ block: lib.block(0, 0, 0) });
     }
-    return mock.cells.get("0,0,0").getState(STATE);
+    return stateAt(0);
   };
   click();
   assert.equal(run(), "retracted", "no manual push without debug mode");
@@ -238,6 +413,8 @@ assert.equal(mock.cells.get("0,0,0").getState(STATE), "extended");
   click("debugstick:debug_stick");
   assert.equal(run(), "retracted", "turning debug mode off drops manual power\n" + logs.join("\n"));
 }
+
+assert.deepEqual(logs.filter((l) => l.includes("Error")), [], "no errors were swallowed");
 
 console.warn = origWarn;
 console.log("main.js smoke tests passed");

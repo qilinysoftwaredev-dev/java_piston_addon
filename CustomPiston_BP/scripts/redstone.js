@@ -13,8 +13,6 @@
 // reachSignature() covers Java's longer update range, see there.
 //
 // Anything else not listed here (redstone blocks, daylight detectors, ...) powers every side.
-// Known gap: tripwire hooks and lightning rods do not strongly power their block.
-//
 // It imports nothing from the game, so tests/redstone.test.mjs can run it with plain node.
 // The block-state names are the Bedrock ones, they can be checked with the debug log.
 
@@ -36,15 +34,31 @@ const isLamp = (id) => id.endsWith("redstone_lamp");
 
 // Redstone dust connects sideways to these.
 const SIGNAL_SOURCE =
-  /^(lever|redstone_block|redstone_torch|unlit_redstone_torch|daylight_detector(_inverted)?|target|tripwire_hook|detector_rail|trapped_chest|lightning_rod|(calibrated_)?sculk_sensor|lectern|.*_button|.*_pressure_plate)$/;
+  /^(lever|redstone_block|redstone_torch|unlit_redstone_torch|daylight_detector(_inverted)?|target|tripwire_hook|detector_rail|trapped_chest|.*lightning_rod|(calibrated_)?sculk_sensor|lectern|jukebox|.*_button|.*_pressure_plate)$/;
 
 // Redstone consumers that report the power they receive: never a source.
-const CONSUMER = /(_door|trapdoor|fence_gate)$|^(golden_rail|activator_rail|bell|hopper)$/;
+const CONSUMER = /(_door|trapdoor|fence_gate|copper_bulb)$|^(golden_rail|activator_rail|bell|hopper)$/;
 
-// Solid blocks that do not conduct redstone power. Approximation, extend as needed. Double slabs
-// are full blocks and do conduct (see isConductor).
-const NON_CONDUCTOR =
-  /^tnt$|glass|leaves|^(frosted_)?ice$|slime|honey|glowstone|sea_lantern|piston|slab|stairs|fence|_wall$|_door$|trapdoor|hopper|chest|cauldron|(^|_)bed$|lantern|sculk_sensor|spawner|vault|beacon|copper_bulb|^bell$|scaffolding/;
+// Blocks that do not conduct: everything that is not a full cube, and the full blocks Java excludes.
+// Block.isSolid is only in the beta scripting API (undefined in the stable one), so every other
+// vanilla block counts as a conductor. Approximation, extend as needed.
+const NON_CONDUCTOR = new RegExp(
+  [
+    // full blocks that do not conduct
+    "^(tnt|redstone_block|observer|slime|honey_block|glowstone|sea_lantern|beacon|mob_spawner|trial_spawner|vault|(frosted_)?ice)$",
+    "glass|leaves|copper_bulb|piston",
+    // partial blocks
+    "slab$|stairs$|fence|_wall$|_door$|trapdoor|chest|hopper|cauldron|composter|lantern|anvil|chain$|_bars$|_shelf$|_sign$|_banner$|carpet$|rail$",
+    "^(bed|bell|brewing_stand|enchanting_table|end_portal_frame|stonecutter_block|grindstone|campfire|soul_campfire|conduit|decorated_pot|flower_pot|cake|scaffolding|farmland|grass_path|dirt_path|snow_layer|powder_snow|web|ladder|end_rod|lectern|dragon_egg|turtle_egg|sniffer_egg|frog_spawn|sea_pickle|frame|glow_frame|moving_block|structure_void|copper_golem_statue|heavy_core)$",
+    // redstone components and other attached blocks
+    "torch|lever|_button$|_pressure_plate$|repeater|comparator|redstone_wire|trip_?wire|daylight_detector|sculk_sensor|sculk_shrieker|sculk_vein|lightning_rod|_head$|_skull$|^skull$|candle|_amethyst_bud$|^amethyst_cluster$|pointed_dripstone",
+    // plants
+    "sapling|propagule|vine|lichen|_coral$|coral_fan$|coral_wall_fan$|dripleaf|azalea",
+    "^(brown_mushroom|red_mushroom|short_grass|tall_grass|tallgrass|short_dry_grass|tall_dry_grass|seagrass|fern|large_fern|deadbush|bush|firefly_bush|leaf_litter|sweet_berry_bush|kelp|waterlily|bamboo|cactus|cactus_flower|reeds|wheat|carrots|potatoes|beetroot|nether_wart|torchflower_crop|pitcher_crop|melon_stem|pumpkin_stem|cocoa|chorus_plant|chorus_flower|hanging_roots|spore_blossom|pale_hanging_moss|crimson_roots|warped_roots|nether_sprouts|crimson_fungus|warped_fungus|resin_clump)$",
+    "^(dandelion|poppy|blue_orchid|allium|azure_bluet|.*_tulip|oxeye_daisy|cornflower|lily_of_the_valley|wither_rose|torchflower|pitcher_plant|sunflower|lilac|rose_bush|peony|.*eyeblossom|wildflowers|pink_petals|yellow_flower|red_flower|double_plant)$",
+    "^(fire|soul_fire|portal|end_portal|end_gateway)$",
+  ].join("|")
+);
 
 // The cells two blocks away from a piston.
 const TWO_AWAY = [];
@@ -74,17 +88,12 @@ function blockOffset(block, offset) {
 
 const neighborOf = (block, direction) => blockOffset(block, DIRECTIONS[direction]);
 
-function isSolid(block) {
-  try {
-    return Boolean(block.isSolid);
-  } catch {
-    return false;
-  }
-}
-
 function isConductor(block) {
+  if (block.isAir || block.isLiquid) return false;
+  // Other add-ons' blocks are read as power sources instead.
+  if (!block.typeId.startsWith("minecraft:")) return false;
   const id = strip(block.typeId);
-  return isSolid(block) && (id.endsWith("double_slab") || !NON_CONDUCTOR.test(id));
+  return id.endsWith("double_slab") || !NON_CONDUCTOR.test(id);
 }
 
 // RedStoneWireBlock.shouldConnectTo: does dust connect to `block`, which lies in direction d from it?
@@ -105,7 +114,7 @@ function dustConnects(wire, d) {
   if (!side) return false;
   const roof = neighborOf(wire, "up");
   const roofOpen = !roof || !isConductor(roof);
-  if (roofOpen && !side.isAir && isSolid(side)) {
+  if (roofOpen && !side.isAir) {
     const upper = neighborOf(side, "up");
     if (upper && isWire(strip(upper.typeId))) return true; // steps up onto the neighbor
   }
@@ -167,7 +176,9 @@ function stronglyPowers(source, toward) {
   ) {
     return toward === "down";
   }
-  if (id.endsWith("_button")) {
+  // Which side the hook hangs on is not read: any horizontal neighbor.
+  if (id === "tripwire_hook") return toward !== "up" && toward !== "down";
+  if (id.endsWith("_button") || id.endsWith("lightning_rod")) {
     const value = stateOf(source, "facing_direction") ?? stateOf(source, "minecraft:block_face");
     const face = typeof value === "number" ? BUTTON_FACES[value] : value;
     return face in OPPOSITE ? toward === OPPOSITE[face] : true;
