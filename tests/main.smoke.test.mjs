@@ -19,7 +19,7 @@ fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}');
 fs.writeFileSync(path.join(tmp, "node_modules/@minecraft/server/package.json"), '{"name":"@minecraft/server","type":"module","main":"index.js"}');
 
 // ---- mock of the parts of @minecraft/server that main.js touches ----
-const mock = (globalThis.__mock = { tick: 0, powered: false, cells: new Map(), props: new Map(), quirk: new Map(), registered: undefined, entities: [], drops: [] });
+const mock = (globalThis.__mock = { tick: 0, powered: false, cells: new Map(), props: new Map(), quirk: new Map(), registered: undefined, entities: [], drops: [], interact: [] });
 fs.writeFileSync(
   path.join(tmp, "node_modules/@minecraft/server/index.js"),
   `
@@ -30,10 +30,14 @@ const perm = (typeId, states = {}) => ({ typeId, states, getState: (n) => states
 export const BlockPermutation = { resolve: (id, states) => perm(id, states) };
 export const system = {
   get currentTick() { return m.tick; },
+  run(fn) { fn(); },
   runTimeout() { throw new Error("timers must not be used"); },
   beforeEvents: { startup: { subscribe: (cb) => cb({ blockComponentRegistry: { registerCustomComponent: (n, c) => (m.registered ??= {})[n] = c } }) } },
 };
-export const world = { getEntity: (id) => m.entities.find((e) => e.id === id) };
+export const world = {
+  getEntity: (id) => m.entities.find((e) => e.id === id),
+  beforeEvents: { playerInteractWithBlock: { subscribe: (cb) => m.interact.push(cb) } },
+};
 const dimension = {
   id: "overworld",
   getBlock: (l) => block(l.x, l.y, l.z),
@@ -392,11 +396,15 @@ const runPair = (build, keys, ticks, each) => {
   assert.equal(run("south"), "extended", "a repeater pointing into the block above powers the piston\n" + logs.join("\n"));
 }
 
-// Right clicking only moves a piston in debug mode, which the debug stick toggles (off by default).
+// Sneak-use only: the debug stick toggles debug mode (off by default), anything else then moves the
+// piston. A plain use is left to the game.
 {
   setup();
-  const player = (item) => ({ isSneaking: false, getComponent: () => ({ getEquipment: () => item && { typeId: item } }) });
-  const click = (item) => comp.onPlayerInteract({ block: lib.block(0, 0, 0), player: player(item) });
+  const click = (item, sneaking = true) => {
+    const event = { player: { isSneaking: sneaking }, block: lib.block(0, 0, 0), itemStack: item && { typeId: item }, isFirstEvent: true, cancel: false };
+    mock.interact[0](event); // the first instance, whose onTick is `comp`
+    return event.cancel;
+  };
   let t = 0;
   const run = () => {
     for (let i = 0; i < 10; i++) {
@@ -405,10 +413,12 @@ const runPair = (build, keys, ticks, each) => {
     }
     return stateAt(0);
   };
-  click();
+  assert.equal(click(), false, "sneaking does nothing special without debug mode");
   assert.equal(run(), "retracted", "no manual push without debug mode");
-  click("debugstick:debug_stick");
-  click();
+  assert.equal(click("debugstick:debug_stick"), true);
+  assert.equal(click(undefined, false), false, "a plain use is not captured");
+  assert.equal(run(), "retracted", "a plain use does not push");
+  assert.equal(click(), true);
   assert.equal(run(), "extended", "manual push in debug mode\n" + logs.join("\n"));
   click("debugstick:debug_stick");
   assert.equal(run(), "retracted", "turning debug mode off drops manual power\n" + logs.join("\n"));

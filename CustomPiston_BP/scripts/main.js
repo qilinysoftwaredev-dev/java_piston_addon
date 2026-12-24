@@ -60,9 +60,10 @@ const PISTON_BLOCK_STATES = new Set(Object.values(PistonBlockState));
 // machine, so it survives world reloads and moves with the block.
 const DATA_COMPONENT = "minecraft:dynamic_properties";
 
-// Debug mode is per piston (toggled with the debug stick, off by default). It
-// allows manual pushing/pulling and logs that piston's power readings, state
-// changes and checks to the content log. DEBUG_ALL logs every piston.
+// Debug mode is per piston (toggled by sneak-using the debug stick on it, off by
+// default). It allows manual pushing/pulling and logs that piston's power
+// readings, state changes and checks to the content log. DEBUG_ALL logs every
+// piston.
 const DEBUG_ALL = false;
 
 function debug(rec, message) {
@@ -304,10 +305,6 @@ function pistonAt(dimension, location) {
   return block && isPistonId(block.typeId) ? block : undefined;
 }
 
-function heldItemId(player) {
-  return player.getComponent("minecraft:equippable")?.getEquipment("Mainhand")?.typeId;
-}
-
 function destroyBlock(block) {
   const { x, y, z } = block.location;
   block.dimension.runCommand(`setblock ${x} ${y} ${z} air destroy`);
@@ -413,7 +410,7 @@ function updateMovingCells() {
 //             a piston moved by another piston takes one quasi reading when it
 //             arrives (Java checks power on arrival).
 //   nbr:      a neighbor update arrived, the next poll takes a quasi reading
-//   manual:   toggled by right clicking while debug mode is on, handy for
+//   manual:   toggled by sneak-using a piston that is in debug mode, handy for
 //             testing without redstone
 //   debug:    debug mode, toggled with the debug stick. Stays with a piston
 //             that another piston moves.
@@ -1205,6 +1202,44 @@ function runPistons() {
 }
 
 // ---------------------------------------------------------------------------
+// Player interaction
+//
+// Only a sneaking use is handled. The piston block has no onPlayerInteract, so a
+// plain use does what it does on any block (place against it, use the item).
+// With the debug stick a sneak-use toggles the piston's debug mode; with
+// anything else, on a piston in debug mode, it extends or retracts it.
+// ---------------------------------------------------------------------------
+
+function togglePiston(block, player, withStick) {
+  if (!isPistonId(block.typeId) || isMoving(block)) return;
+  const rec = getPiston(block, "interact");
+
+  if (withStick) {
+    rec.debug = !rec.debug;
+    if (!rec.debug) rec.manual = false;
+    persist(rec);
+    player.onScreenDisplay?.setActionBar(`Piston debug: ${rec.debug ? "ON" : "OFF"}`);
+    return;
+  }
+
+  if (!rec.debug || isBusy(rec)) return;
+  // The next tick acts on it.
+  rec.manual = !rec.manual;
+  persist(rec);
+}
+
+world.beforeEvents.playerInteractWithBlock.subscribe((event) => {
+  const { player, block, itemStack, isFirstEvent } = event;
+  if (!player.isSneaking || !isPistonId(block.typeId)) return;
+  const withStick = itemStack?.typeId === DEBUG_STICK_ID;
+  if (!withStick && !(readDebug(block) || pistons.get(keyOf(block))?.debug)) return;
+  event.cancel = true;
+  if (!isFirstEvent) return;
+  // The world cannot be changed inside a before event.
+  system.run(() => guard(() => togglePiston(block, player, withStick)));
+});
+
+// ---------------------------------------------------------------------------
 // Block components
 // ---------------------------------------------------------------------------
 
@@ -1277,29 +1312,6 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
             `getRedstonePower now ${block.getRedstonePower()}`
         );
         rec.neighborChanged = true;
-        persist(rec);
-      });
-    },
-
-    // With the debug stick: toggles this piston's debug mode. With anything
-    // else, and only while debug mode is on: toggles manual power. Sneaking is
-    // left alone (the stick uses it for copy/paste).
-    onPlayerInteract({ block, player }) {
-      guard(() => {
-        if (!isPistonId(block.typeId) || !player || player.isSneaking || isMoving(block)) return;
-        const rec = getPiston(block, "interact");
-
-        if (heldItemId(player) === DEBUG_STICK_ID) {
-          rec.debug = !rec.debug;
-          if (!rec.debug) rec.manual = false;
-          persist(rec);
-          player.onScreenDisplay?.setActionBar(`Piston debug: ${rec.debug ? "ON" : "OFF"}`);
-          return;
-        }
-
-        if (!rec.debug || isBusy(rec)) return;
-        // The next tick acts on it.
-        rec.manual = !rec.manual;
         persist(rec);
       });
     },
