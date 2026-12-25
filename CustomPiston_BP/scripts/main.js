@@ -10,6 +10,7 @@ import {
 import { DIRECTIONS, DIRECTION_NAMES, OPPOSITE, add, scale } from "./directions.js";
 import { outputPower, reachSignature } from "./redstone.js";
 import { resolveStructure } from "./structure.js";
+import { pushEntities } from "./entities.js";
 
 // ---------------------------------------------------------------------------
 // EXPERIMENTAL BRANCH: tick-driven state machine.
@@ -857,8 +858,7 @@ function planPush(piston, facing) {
 
 /**
  * Makes a moved observer emit its pulse, 2 ticks after it arrives like Java:
- * placing it by script does not count as being moved by a piston. Experimental,
- * powered_bit may not drive the circuit.
+ * placing it by script does not count as being moved by a piston.
  */
 function pulseObserver(dimension, location) {
   const set = (on) =>
@@ -875,7 +875,7 @@ function pulseObserver(dimension, location) {
  * Move the planned blocks one step. Everything is read first and every source cleared before
  * anything is placed, so the order inside a structure does not matter, except for blocks resting
  * on another one (see SUPPORTED). Destroyed blocks go first (they drop their items). The pistons'
- * bookkeeping runs after all blocks have moved.
+ * bookkeeping runs after all blocks have moved. Returns the moved cells, for pushEntities.
  */
 function moveStructure(dimension, plan, vector) {
   // Look everything up before touching the world: a missing cell must not lose blocks half way.
@@ -910,13 +910,21 @@ function moveStructure(dimension, plan, vector) {
   for (const { block, destination, piston, debugMode } of moved) {
     if (piston) movePiston(block, destination, debugMode);
   }
+  return moved.map(({ block, destination, id, permutation }) => ({
+    from: block.location,
+    to: destination.location,
+    id,
+    permutation,
+  }));
 }
 
 /** Sticky retraction: pull the block behind the head's cell (and whatever sticks to it) one step toward the piston. */
 function pullStructure(piston, facing) {
   const plan = resolve(piston, facing, false);
   if (!plan.ok || plan.push.length === 0) return;
-  moveStructure(piston.dimension, plan, DIRECTIONS[OPPOSITE[facing]]);
+  const vector = DIRECTIONS[OPPOSITE[facing]];
+  const cells = moveStructure(piston.dimension, plan, vector);
+  guard(() => pushEntities(piston.dimension, cells, vector));
 }
 
 function placeArmBlock(front, sticky, facing, landed) {
@@ -1040,10 +1048,14 @@ function step(rec) {
 function doExtend(rec, piston, facing, plan) {
   rec.pushed = plan.push.length > 0;
   setPistonBlockState(piston, rec, PistonBlockState.MOVING);
-  moveStructure(piston.dimension, plan, DIRECTIONS[facing]);
+  const cells = moveStructure(piston.dimension, plan, DIRECTIONS[facing]);
   // Java's moving head already fills the front cell: the hidden arm block keeps sand, water,
   // players and other pistons out until the head lands.
-  tryPlaceHead(piston, facing, false);
+  if (tryPlaceHead(piston, facing, false)) {
+    // The head pushes entities like any other moving block.
+    cells.push({ from: piston.location, to: neighborOf(piston, facing).location, id: ARM_BLOCK_ID });
+  }
+  guard(() => pushEntities(piston.dimension, cells, DIRECTIONS[facing]));
   spawnArm(rec, piston, cellOrigin(piston), facing);
   persist(rec);
   playPistonSound(piston, true);
