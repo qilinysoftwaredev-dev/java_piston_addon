@@ -7,8 +7,7 @@
         "category": "items"
       },
       "states": {
-        "custom:extended": [false, true],
-        "custom:sticky": [false, true]
+        "custom:piston_state": ["retracted", "moving", "extended"]
       },
       "traits": {
         "minecraft:placement_direction": {
@@ -17,10 +16,11 @@
       }
     },
     "components": {
+      "minecraft:display_name": "Piston",
       "minecraft:geometry": {
         "identifier": "geometry.custom_piston_block",
         "bone_visibility": {
-          "head": "q.block_state('custom:extended') == false"
+          "head": "q.block_state('custom:piston_state') == 'retracted'"
         }
       },
       "minecraft:material_instances": {
@@ -98,8 +98,11 @@
         }
       },
       {
-        "condition": "q.block_state('custom:extended') == true",
+        "condition": "q.block_state('custom:piston_state') != 'retracted'",
         "components": {
+          "minecraft:movable": {
+            "movement_type": "immovable"
+          },
           "minecraft:collision_box": [
             {
               "min": [0, 4, 0],
@@ -109,18 +112,6 @@
           "minecraft:selection_box": {
             "origin": [-8, 4, -8],
             "size": [16, 12, 16]
-          }
-        }
-      },
-      {
-        "condition": "q.block_state('custom:sticky') == true",
-        "components": {
-          "minecraft:material_instances": {
-            "*": { "texture": "piston_side", "render_method": "opaque" },
-            "side": { "texture": "piston_side", "render_method": "opaque" },
-            "head_front": { "texture": "piston_top_sticky", "render_method": "opaque" },
-            "back": { "texture": "piston_bottom", "render_method": "opaque" },
-            "inner": { "texture": "piston_inner", "render_method": "opaque" }
           }
         }
       }

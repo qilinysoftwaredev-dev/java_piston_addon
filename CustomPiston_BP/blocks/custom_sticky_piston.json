@@ -1,0 +1,120 @@
+{
+  "format_version": "1.26.70",
+  "minecraft:block": {
+    "description": {
+      "identifier": "custom:sticky_piston_block",
+      "menu_category": {
+        "category": "items"
+      },
+      "states": {
+        "custom:piston_state": ["retracted", "moving", "extended"]
+      },
+      "traits": {
+        "minecraft:placement_direction": {
+          "enabled_states": ["minecraft:facing_direction"]
+        }
+      }
+    },
+    "components": {
+      "minecraft:display_name": "Sticky Piston",
+      "minecraft:geometry": {
+        "identifier": "geometry.custom_piston_block",
+        "bone_visibility": {
+          "head": "q.block_state('custom:piston_state') == 'retracted'"
+        }
+      },
+      "minecraft:material_instances": {
+        "*": { "texture": "piston_side", "render_method": "opaque" },
+        "side": { "texture": "piston_side", "render_method": "opaque" },
+        "head_front": { "texture": "piston_top_sticky", "render_method": "opaque" },
+        "back": { "texture": "piston_bottom", "render_method": "opaque" },
+        "inner": { "texture": "piston_inner", "render_method": "opaque" }
+      },
+      "minecraft:collision_box": [
+        {
+          "min": [0, 0, 0],
+          "max": [16, 16, 16]
+        }
+      ],
+      "minecraft:selection_box": {
+        "origin": [-8, 0, -8],
+        "size": [16, 16, 16]
+      },
+      "minecraft:light_dampening": 0,
+      "minecraft:light_emission": 0,
+      "minecraft:flammable": false,
+      "minecraft:redstone_conductivity": {
+        "redstone_conductor": false,
+        "allows_wire_to_step_down": true
+      },
+      "minecraft:destructible_by_explosion": {
+        "explosion_resistance": 2.5
+      },
+      "minecraft:destructible_by_mining": {
+        "base_time_to_destroy": 1.5
+      },
+      "minecraft:tags": ["minecraft:is_pickaxe_item_destructible"],
+      "minecraft:redstone_consumer": {
+        "min_power": 0
+      },
+      "minecraft:tick": {
+        "interval_range": [1, 1],
+        "looping": true
+      },
+      "minecraft:block_entity": {
+        "dynamic_properties": true
+      },
+      "custom:piston_toggle": {}
+    },
+    "permutations": [
+      {
+        "condition": "q.block_state('minecraft:facing_direction') == 'down'",
+        "components": {
+          "minecraft:transformation": { "rotation": [180, 0, 0] }
+        }
+      },
+      {
+        "condition": "q.block_state('minecraft:facing_direction') == 'north'",
+        "components": {
+          "minecraft:transformation": { "rotation": [-90, 0, 0] }
+        }
+      },
+      {
+        "condition": "q.block_state('minecraft:facing_direction') == 'south'",
+        "components": {
+          "minecraft:transformation": { "rotation": [90, 0, 0] }
+        }
+      },
+      {
+        "condition": "q.block_state('minecraft:facing_direction') == 'west'",
+        "components": {
+          "minecraft:transformation": { "rotation": [0, 0, 90] }
+        }
+      },
+      {
+        "condition": "q.block_state('minecraft:facing_direction') == 'east'",
+        "components": {
+          "minecraft:transformation": { "rotation": [0, 0, -90] }
+        }
+      },
+      {
+        "condition": "q.block_state('custom:piston_state') != 'retracted'",
+        "components": {
+          "minecraft:movable": {
+            "movement_type": "immovable"
+          },
+          "minecraft:collision_box": [
+            {
+              "min": [0, 4, 0],
+              "max": [16, 16, 16]
+            }
+          ],
+          "minecraft:selection_box": {
+            "origin": [-8, 4, -8],
+            "size": [16, 12, 16]
+          }
+        }
+      }
+    ]
+  }
+}
