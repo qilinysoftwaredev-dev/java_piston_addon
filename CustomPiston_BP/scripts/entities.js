@@ -168,10 +168,24 @@ function moveEntity(entity, box, direction, distance, isPassable) {
   entity.teleport({ x: x + v.x * by, y: y + v.y * by, z: z + v.z * by }, options);
 }
 
+// A teleport replaces a player's motion, so knockback sent in the same tick is lost. index.js
+// supplies a scheduler that runs it on the next tick; without one (tests) it runs at once.
+let schedule = (launch) => launch();
+
+export function setLaunchScheduler(scheduler) {
+  schedule = scheduler;
+}
+
 function launchEntity(entity, direction) {
   const v = DIRECTIONS[direction];
   if (entity.typeId === "minecraft:player") {
-    entity.applyKnockback({ x: v.x * LAUNCH_SPEED, z: v.z * LAUNCH_SPEED }, v.y * LAUNCH_SPEED);
+    schedule(() => {
+      try {
+        entity.applyKnockback({ x: v.x * LAUNCH_SPEED, z: v.z * LAUNCH_SPEED }, v.y * LAUNCH_SPEED);
+      } catch (error) {
+        console.warn(`[custom piston] could not launch a player: ${error}`);
+      }
+    });
     return;
   }
   const axis = axisOf(direction);
