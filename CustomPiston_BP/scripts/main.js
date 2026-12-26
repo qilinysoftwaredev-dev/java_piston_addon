@@ -8,6 +8,7 @@ import {
   isTransient,
 } from "./machine.js";
 import { DIRECTIONS, DIRECTION_NAMES, OPPOSITE, add, scale } from "./directions.js";
+import { pushWithBlocks, pushWithHead } from "./entities.js";
 import { outputPower, reachSignature } from "./redstone.js";
 import { resolveStructure } from "./structure.js";
 
@@ -26,7 +27,8 @@ import { resolveStructure } from "./structure.js";
 //
 // Which blocks move is decided by structure.js (a port of Java's
 // PistonStructureResolver, so slime and honey blocks work like vanilla), which
-// neighbor feeds power into a cell by redstone.js.
+// neighbor feeds power into a cell by redstone.js, and what happens to the
+// entities in the way by entities.js.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -142,6 +144,12 @@ const DESTROYED_FAMILIES =
   /^minecraft:.*(torch|_button|_pressure_plate|_door|sapling|candle|candle_cake|leaves|leaves2|_coral|_coral_fan|_coral_wall_fan|amethyst_bud|_vines|_head|_skull)$|^minecraft:cave_vines|^minecraft:(soul_|[a-z_]*copper_)?lantern$/;
 
 const isDestroyed = (id) => DESTROYED_WHEN_PUSHED.has(id) || DESTROYED_FAMILIES.test(id);
+
+// Entities can be pushed into air, liquids and blocks without collision: most of what is destroyed
+// above (all but SOLID_WHEN_DESTROYED), plus rails, signs and banners.
+const NO_COLLISION = /^minecraft:.*(rail|_sign|_banner)$/;
+const SOLID_WHEN_DESTROYED =
+  /(_door|leaves|leaves2|_head|_skull|lantern|pumpkin|candle_cake)$|^minecraft:(bed|cake|skull|cactus|melon_block|dragon_egg|bell|scaffolding|flower_pot|chorus_plant|chorus_flower|suspicious_sand|suspicious_gravel|budding_amethyst|azalea|flowering_azalea)$/;
 
 // Blocks resting on the block below. They are lifted first and set down last, or they pop off while
 // their support is gone (dropping an item) and are placed again anyway.
@@ -822,6 +830,16 @@ function isReplaceable(block) {
   return block.isAir || block.isLiquid || isDestroyed(block.typeId);
 }
 
+/** Can an entity be pushed into this cell? Unloaded cells count as solid. */
+function isPassable(dimension, location) {
+  const block = blockAt(dimension, location);
+  if (!block) return false;
+  if (block.isAir || block.isLiquid) return true;
+  const id = block.typeId;
+  if (id === ARM_BLOCK_ID) return block.permutation.getState(LANDED_STATE) === false;
+  return NO_COLLISION.test(id) || (isDestroyed(id) && !SOLID_WHEN_DESTROYED.test(id));
+}
+
 function isExtendedVanillaPiston(block) {
   return (
     VANILLA_PISTON.test(block.typeId) &&
@@ -872,16 +890,18 @@ function pulseObserver(dimension, location) {
 }
 
 /**
- * Move the planned blocks one step. Everything is read first and every source cleared before
- * anything is placed, so the order inside a structure does not matter, except for blocks resting
- * on another one (see SUPPORTED). Destroyed blocks go first (they drop their items). The pistons'
- * bookkeeping runs after all blocks have moved.
+ * Move the planned blocks one step in `direction`. Everything is read first and every source cleared
+ * before anything is placed, so the order inside a structure does not matter, except for blocks
+ * resting on another one (see SUPPORTED). Destroyed blocks go first (they drop their items). The
+ * pistons' bookkeeping runs after all blocks have moved, then the entities in the way are pushed.
  */
-function moveStructure(dimension, plan, vector) {
+function moveStructure(dimension, plan, direction, extending) {
+  const vector = DIRECTIONS[direction];
   // Look everything up before touching the world: a missing cell must not lose blocks half way.
   const moved = plan.push.map((pos) => {
+    const to = add(pos, vector);
     const block = blockAt(dimension, pos);
-    const destination = blockAt(dimension, add(pos, vector));
+    const destination = blockAt(dimension, to);
     if (!block || !destination) throw new Error("a moving block or its destination is not loaded");
     const id = block.typeId;
     const piston = isPistonId(id);
@@ -889,7 +909,7 @@ function moveStructure(dimension, plan, vector) {
     const permutation =
       id === "minecraft:observer" ? block.permutation.withState("powered_bit", false) : block.permutation;
     const debugMode = piston && readDebug(block);
-    return { block, destination, id, permutation, piston, debugMode, supported: SUPPORTED.test(id) };
+    return { from: pos, to, block, destination, id, permutation, piston, debugMode, supported: SUPPORTED.test(id) };
   });
   for (const pos of plan.destroy) {
     const block = blockAt(dimension, pos);
@@ -910,13 +930,15 @@ function moveStructure(dimension, plan, vector) {
   for (const { block, destination, piston, debugMode } of moved) {
     if (piston) movePiston(block, destination, debugMode);
   }
+  const passable = (pos) => isPassable(dimension, pos);
+  guard(() => pushWithBlocks(dimension, moved, direction, { extending, isPassable: passable }));
 }
 
 /** Sticky retraction: pull the block behind the head's cell (and whatever sticks to it) one step toward the piston. */
 function pullStructure(piston, facing) {
   const plan = resolve(piston, facing, false);
   if (!plan.ok || plan.push.length === 0) return;
-  moveStructure(piston.dimension, plan, DIRECTIONS[OPPOSITE[facing]]);
+  moveStructure(piston.dimension, plan, OPPOSITE[facing], false);
 }
 
 function placeArmBlock(front, sticky, facing, landed) {
@@ -943,6 +965,14 @@ function tryPlaceHead(base, facing, landed = true) {
   }
   placeArmBlock(front, isSticky(base), facing, landed);
   return true;
+}
+
+/** The extending head pushes the entities ahead of it, as long as it holds the front cell. */
+function pushFromHead(piston, facing, progress) {
+  if (!headBlock(piston, facing)) return;
+  const dimension = piston.dimension;
+  const passable = (pos) => isPassable(dimension, pos);
+  guard(() => pushWithHead(dimension, piston.location, facing, progress, passable));
 }
 
 /** Center of a block's cell at its bottom, which is where the arm entity's origin sits. */
@@ -1040,7 +1070,7 @@ function step(rec) {
 function doExtend(rec, piston, facing, plan) {
   rec.pushed = plan.push.length > 0;
   setPistonBlockState(piston, rec, PistonBlockState.MOVING);
-  moveStructure(piston.dimension, plan, DIRECTIONS[facing]);
+  moveStructure(piston.dimension, plan, facing, true);
   // Java's moving head already fills the front cell: the hidden arm block keeps sand, water,
   // players and other pistons out until the head lands.
   tryPlaceHead(piston, facing, false);
@@ -1061,11 +1091,14 @@ function glide(rec, piston, facing) {
     persist(rec);
   }
   glideTo(rec, from, to, rec.age / MOVE_TICKS);
+  if (extending) pushFromHead(piston, facing, rec.age / MOVE_TICKS);
 }
 
 /** The head lands. A lost arm entity does not matter. */
 function placeHead(rec, piston, facing) {
   clearArm(rec);
+  // The last half step, before the head gets its collision box.
+  pushFromHead(piston, facing, 1);
   if (!tryPlaceHead(piston, facing)) debug(rec, `${rec.key} head cell is taken, no head placed`);
   setPistonBlockState(piston, rec, PistonBlockState.EXTENDED);
   persist(rec);
