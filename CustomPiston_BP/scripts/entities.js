@@ -163,7 +163,9 @@ function moveEntity(entity, box, direction, distance, isPassable) {
   if (by <= 0) return;
   const v = DIRECTIONS[direction];
   const { x, y, z } = entity.location;
-  entity.teleport({ x: x + v.x * by, y: y + v.y * by, z: z + v.z * by }, { keepVelocity: true });
+  // The game throws when a player is teleported with keepVelocity.
+  const options = entity.typeId === "minecraft:player" ? {} : { keepVelocity: true };
+  entity.teleport({ x: x + v.x * by, y: y + v.y * by, z: z + v.z * by }, options);
 }
 
 function launchEntity(entity, direction) {

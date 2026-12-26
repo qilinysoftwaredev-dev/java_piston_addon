@@ -16,7 +16,13 @@ function entity(x, y, z, { width = 0.6, height = 1.8, type = "minecraft:zombie" 
     getComponent: () => undefined,
     getGameMode: () => "Survival",
     getVelocity: () => ({ x: 0, y: 0, z: 0 }),
-    teleport: (l) => void (e.location = l),
+    // Like the game, which throws when a player is teleported with keepVelocity.
+    teleport: (l, options) => {
+      if (type === "minecraft:player" && options?.keepVelocity !== undefined) {
+        throw new Error("keepVelocity is not supported for player teleportation.");
+      }
+      e.location = l;
+    },
     applyImpulse: (v) => void (e.impulse = v),
     applyKnockback: (h, v) => void (e.knockback = [h, v]),
   };
@@ -55,6 +61,7 @@ for (const extending of [true, false]) {
   const player = entity(0.5, 2, 0.5, { type: "minecraft:player" });
   pushWithBlocks(world(mob, player), [move(0, 1, 0, 0, 1, 0, "minecraft:slime")], "up", { extending, isPassable: open });
   near(mob.location.y, 3.01);
+  near(player.location.y, 3.01);
   assert.deepEqual(mob.impulse, extending ? { x: 0, y: 1, z: 0 } : undefined);
   assert.deepEqual(player.knockback, extending ? [{ x: 0, z: 0 }, 1] : undefined);
 }
