@@ -5,7 +5,8 @@
 //
 // Java moves a block over 2 ticks and the entities in its way up to 0.5 blocks per tick. Here a
 // pushed block is placed at its destination at once, so entities are moved the whole way on that
-// tick. The head only lands after 2 ticks, so it pushes in two half steps, like Java.
+// tick. Entities launched by slime are not teleported: their velocity alone carries them out. The
+// head only lands after 2 ticks, so it pushes in two half steps, like Java.
 
 import { DIRECTIONS, add, axisOf } from "./directions.js";
 
@@ -168,8 +169,8 @@ function moveEntity(entity, box, direction, distance, isPassable) {
   entity.teleport({ x: x + v.x * by, y: y + v.y * by, z: z + v.z * by }, options);
 }
 
-// A teleport replaces a player's motion, so knockback sent in the same tick is lost. index.js
-// supplies a scheduler that runs it on the next tick; without one (tests) it runs at once.
+// Players are launched on the next tick: index.js supplies the scheduler. Without one (tests) the
+// launch runs at once.
 let schedule = (launch) => launch();
 
 export function setLaunchScheduler(scheduler) {
@@ -199,8 +200,9 @@ export function pushWithBlocks(dimension, moves, direction, { extending, isPassa
   const cells = moves.flatMap((move) => [move.from, move.to]);
   forEachEntity(dimension, cells, (entity, box) => {
     const { distance, launch } = blockEffect(box, moves, direction, extending);
-    moveEntity(entity, box, direction, distance, isPassable);
+    // A launched entity is not teleported, its velocity moves it.
     if (launch) launchEntity(entity, direction);
+    else moveEntity(entity, box, direction, distance, isPassable);
   });
 }
 

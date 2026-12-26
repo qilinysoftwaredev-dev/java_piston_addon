@@ -55,13 +55,13 @@ const origin = { x: 0, y: 0, z: 0 };
   assert.equal(e.impulse, undefined);
 }
 
-// Slime launches on a push, not on a pull. Players get knockback.
+// Slime launches on a push, not on a pull, without teleporting. Players get knockback.
 for (const extending of [true, false]) {
   const mob = entity(0.5, 2, 0.5);
   const player = entity(0.5, 2, 0.5, { type: "minecraft:player" });
   pushWithBlocks(world(mob, player), [move(0, 1, 0, 0, 1, 0, "minecraft:slime")], "up", { extending, isPassable: open });
-  near(mob.location.y, 3.01);
-  near(player.location.y, 3.01);
+  near(mob.location.y, extending ? 2 : 3.01);
+  near(player.location.y, extending ? 2 : 3.01);
   assert.deepEqual(mob.impulse, extending ? { x: 0, y: 1, z: 0 } : undefined);
   assert.deepEqual(player.knockback, extending ? [{ x: 0, z: 0 }, 1] : undefined);
 }
