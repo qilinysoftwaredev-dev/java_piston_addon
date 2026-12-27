@@ -27,7 +27,7 @@ Then edit your world (perhaps with **Beta APIs** enabled), and activate the beha
 
 ## Getting the pistons
 
-Use a stonecutter to switch between vanilla and Java pistons, one for one, in either direction:
+Use a crafting table or a stonecutter to switch between vanilla and Java pistons, one for one, in either direction:
 
 | Input | Output |
 | --- | --- |
