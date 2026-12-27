@@ -23,7 +23,7 @@ Each release has the behavior pack (BP) and resource pack (RP), each as a `.mcpa
 
 **.zip:** extract the BP into `development_behavior_packs` and the RP into `development_resource_packs`, each in its own folder with `manifest.json` at the top.
 
-Then edit your world, turn on **Beta APIs**, and activate the behavior pack (the resource pack comes with it).
+Then edit your world (perhaps with **Beta APIs** enabled), and activate the behavior pack (the resource pack comes with it).
 
 ## Getting the pistons
 
@@ -40,7 +40,7 @@ They are also in the creative inventory.
 
 ## Debug mode (optional)
 
-With the separate debug stick add-on, sneak and use the stick on a Java piston to toggle its debug mode. In debug mode, sneak-using the piston without the stick extends or retracts it, and its state is written to the content log.
+With the [separate debug stick add-on](https://github.com/qilinysoftwaredev-dev/debug_stick_addon), sneak and use the stick on a Java piston to toggle its debug mode. In debug mode, sneak-using the piston without the stick extends or retracts it, and its state is written to the content log.
 
 ## Known differences from Java
 
