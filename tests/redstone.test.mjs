@@ -3,7 +3,7 @@
 // source to the cell it would power. Cells are {id, states, power} on a tiny map,
 // without Block.isSolid: the stable scripting API does not have it.
 import assert from "node:assert/strict";
-import { outputPower, outputsToward, reachSignature } from "../CustomPiston_BP/scripts/redstone.js";
+import { outputPower, outputsToward, reachSignature } from "../Java Pistons BP/scripts/redstone.js";
 
 function worldOf(cells) {
   const at = (x, y, z) => {

@@ -2,7 +2,7 @@
 // Drives advance() with a tiny 1-D world (piston at x=0 facing +x) and checks the results the
 // simulations in piston_sim.py / jeb_sim.py gave for the same table.
 import assert from "node:assert/strict";
-import { advance, isTransient, State } from "../CustomPiston_BP/scripts/machine.js";
+import { advance, isTransient, State } from "../Java Pistons BP/scripts/machine.js";
 
 function makeWorld({ sticky = true, cells = { 1: "B" } } = {}) {
   const w = { cells: { ...cells }, sticky, rec: { state: State.RETRACTED, age: 0, pushed: false, spit: false }, log: [], t: 0 };

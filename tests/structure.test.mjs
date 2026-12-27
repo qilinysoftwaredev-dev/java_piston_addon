@@ -3,7 +3,7 @@
 // cells. Piston base at 0,0,0. Legend: B stone, S slime, H honey, O obsidian, F flower (destroyed),
 // . air.
 import assert from "node:assert/strict";
-import { PUSH_LIMIT, resolveStructure } from "../CustomPiston_BP/scripts/structure.js";
+import { PUSH_LIMIT, resolveStructure } from "../Java Pistons BP/scripts/structure.js";
 
 const CELLS = {
   B: { kind: "normal" },

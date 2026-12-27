@@ -49,7 +49,7 @@ With the [separate debug stick add-on](https://github.com/qilinysoftwaredev-dev/
 
 ## Building a release
 
-Zip the *contents* of `CustomPiston_BP` and of `CustomPiston_RP` (so `manifest.json` is at the root of each archive). Include `pack_icon.png` next to each manifest. For the `.mcpack` files, copy the zips and change the extension.
+Zip the *contents* of `Java Pistons BP` and of `Java Pistons RP` (so `manifest.json` is at the root of each archive). Include `pack_icon.png` next to each manifest. For the `.mcpack` files, copy the zips and change the extension.
 
 ## Credits
 

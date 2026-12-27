@@ -7,7 +7,7 @@ root = Path(__file__).resolve().parent.parent
 pattern = re.compile(rb"\b(?:custom|javapistons):")
 
 files = [root / "README.md"]
-for folder in ("CustomPiston_BP", "CustomPiston_RP", "tests"):
+for folder in ("Java Pistons BP", "Java Pistons RP", "tests"):
     files += (root / folder).rglob("*")
 
 changed = 0

@@ -1,5 +1,5 @@
 // Run with:  node tests/main.smoke.test.mjs
-// Loads the real CustomPiston_BP/scripts/main.js against a tiny mock of @minecraft/server
+// Loads the real Java Pistons BP/scripts/main.js against a tiny mock of @minecraft/server
 // (mostly one sticky piston at x=0 facing +x, a lever behind it, a stone in front) and drives its
 // onTick handler. This catches wiring mistakes (undefined names, wrong state handling); it is
 // not a substitute for testing in the game.
@@ -12,8 +12,8 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "piston-smoke-"));
 fs.mkdirSync(path.join(tmp, "node_modules/@minecraft/server"), { recursive: true });
-for (const f of fs.readdirSync(path.join(root, "CustomPiston_BP/scripts")).filter((f) => f.endsWith(".js"))) {
-  fs.copyFileSync(path.join(root, "CustomPiston_BP/scripts", f), path.join(tmp, f));
+for (const f of fs.readdirSync(path.join(root, "Java Pistons BP/scripts")).filter((f) => f.endsWith(".js"))) {
+  fs.copyFileSync(path.join(root, "Java Pistons BP/scripts", f), path.join(tmp, f));
 }
 fs.writeFileSync(path.join(tmp, "package.json"), '{"type":"module"}');
 fs.writeFileSync(path.join(tmp, "node_modules/@minecraft/server/package.json"), '{"name":"@minecraft/server","type":"module","main":"index.js"}');

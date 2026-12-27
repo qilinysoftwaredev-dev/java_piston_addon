@@ -1,6 +1,6 @@
 // Run with:  node tests/entities.test.mjs
 import assert from "node:assert/strict";
-import { pushWithBlocks, pushWithHead } from "../CustomPiston_BP/scripts/entities.js";
+import { pushWithBlocks, pushWithHead } from "../Java Pistons BP/scripts/entities.js";
 
 // An entity `width` x `height` standing at (x, y, z), recording what is done to it.
 function entity(x, y, z, { width = 0.6, height = 1.8, type = "minecraft:zombie" } = {}) {
