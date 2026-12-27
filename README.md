@@ -9,12 +9,11 @@ A Minecraft Bedrock add-on that adds pistons which behave like Java Edition's. T
 - Java-style slime and honey structures, with the 12-block push limit
 - Glazed terracotta is pushed but never pulled by slime, honey or sticky pistons
 - Pistons push entities, slime launches them and honey carries them
-- Observers pulse after being moved (experimental)
+- Observers pulse after being moved
 
 ## Requirements
 
-- Minecraft Bedrock 1.26.70 or later
-- Tested with the **Beta APIs** experiment turned on
+- Minecraft Bedrock 1.26.70 or later (Tested with the **Beta APIs** experiment turned on)
 
 ## Installing
 
