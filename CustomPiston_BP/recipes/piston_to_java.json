@@ -1,10 +1,10 @@
 {
   "format_version": "1.21.0",
   "minecraft:recipe_shapeless": {
-    "description": { "identifier": "javapistons:piston_to_java" },
+    "description": { "identifier": "java_pistons:piston_to_java" },
     "tags": ["stonecutter"],
     "ingredients": [{ "item": "minecraft:piston" }],
     "unlock": [{ "item": "minecraft:piston" }],
-    "result": { "item": "custom:piston_block", "count": 1 }
+    "result": { "item": "java_pistons:piston_block", "count": 1 }
   }
 }

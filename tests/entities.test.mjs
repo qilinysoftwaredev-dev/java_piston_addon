@@ -83,7 +83,7 @@ for (const [id, x] of [["minecraft:honey_block", 2.5], ["minecraft:stone", 1.5]]
 // Rails have no collision, and the arm entity is never pushed.
 {
   const e = entity(2.5, 0, 0.5);
-  const arm = entity(2.5, 0, 0.5, { type: "custom:piston_arm" });
+  const arm = entity(2.5, 0, 0.5, { type: "java_pistons:piston_arm" });
   pushWithBlocks(world(e), [move(1, 0, 0, 1, 0, 0, "minecraft:rail")], "east", { extending: true, isPassable: open });
   pushWithBlocks(world(arm), [move(1, 0, 0, 1, 0, 0)], "east", { extending: true, isPassable: open });
   near(e.location.x, 2.5);

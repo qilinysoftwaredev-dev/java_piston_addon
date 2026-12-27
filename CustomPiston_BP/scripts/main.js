@@ -35,21 +35,21 @@ import { resolveStructure } from "./structure.js";
 // Configuration
 // ---------------------------------------------------------------------------
 
-const PISTON_ID = "custom:piston_block";
-const STICKY_PISTON_ID = "custom:sticky_piston_block";
-const ARM_BLOCK_ID = "custom:piston_arm_block";
-const ARM_ENTITY_ID = "custom:piston_arm";
+const PISTON_ID = "java_pistons:piston_block";
+const STICKY_PISTON_ID = "java_pistons:sticky_piston_block";
+const ARM_BLOCK_ID = "java_pistons:piston_arm_block";
+const ARM_ENTITY_ID = "java_pistons:piston_arm";
 const DEBUG_STICK_ID = "debugstick:debug_stick"; // from the separate debug stick add-on
 
 const isPistonId = (id) => id === PISTON_ID || id === STICKY_PISTON_ID;
 
 const FACING_STATE = "minecraft:facing_direction";
-const STICKY_STATE = "custom:sticky"; // on the arm block only
-const LANDED_STATE = "custom:landed"; // arm block: false (invisible) while the head is on its way
-const FACING_PROPERTY = "custom:facing";
+const STICKY_STATE = "java_pistons:sticky"; // on the arm block only
+const LANDED_STATE = "java_pistons:landed"; // arm block: false (invisible) while the head is on its way
+const FACING_PROPERTY = "java_pistons:facing";
 
 // The piston block's own state, written along the way (see "State machine" below).
-const PISTON_STATE = "custom:piston_state";
+const PISTON_STATE = "java_pistons:piston_state";
 const PistonBlockState = Object.freeze({
   RETRACTED: "retracted", // head in the base
   MOVING: "moving", // the arm entity is animating, the base has no head
@@ -211,7 +211,7 @@ const NON_SOURCES = new Set([
 //
 // Pulses of 1 or 2 game ticks spit, 3 or more pull.
 //
-// custom:piston_state in the block JSON: retracted (RETRACTED, PENDING_EXTEND,
+// java_pistons:piston_state in the block JSON: retracted (RETRACTED, PENDING_EXTEND,
 // BLOCKED), moving (EXTENDING, RETRACTING and a PENDING_RETRACT after a spit),
 // extended (EXTENDED and a PENDING_RETRACT after the head landed). Only a
 // retracted piston can be pushed or pulled by another piston.
@@ -986,7 +986,7 @@ function spawnArmEntity(dimension, location, sticky, facing) {
   // Fixed yaw, so the resource pack can rotate the model to world directions.
   arm.setRotation({ x: 0, y: 0 });
   arm.setProperty(FACING_PROPERTY, facing);
-  arm.triggerEvent(sticky ? "custom:set_sticky" : "custom:set_normal");
+  arm.triggerEvent(sticky ? "java_pistons:set_sticky" : "java_pistons:set_normal");
   return arm;
 }
 
@@ -1277,7 +1277,7 @@ world.beforeEvents.playerInteractWithBlock.subscribe((event) => {
 // ---------------------------------------------------------------------------
 
 system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
-  blockComponentRegistry.registerCustomComponent("custom:piston_toggle", {
+  blockComponentRegistry.registerCustomComponent("java_pistons:piston_toggle", {
     // The state machine's clock. The block's minecraft:tick component
     // (interval_range [1, 1]) sends this event. A longer interval misses pulses
     // shorter than the interval.
@@ -1358,7 +1358,7 @@ system.beforeEvents.startup.subscribe(({ blockComponentRegistry }) => {
     },
   });
 
-  blockComponentRegistry.registerCustomComponent("custom:piston_arm", {
+  blockComponentRegistry.registerCustomComponent("java_pistons:piston_arm", {
     // Breaking the arm breaks the piston block behind it.
     onPlayerBreak({ block, brokenBlockPermutation }) {
       guard(() => {

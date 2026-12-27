@@ -2,13 +2,13 @@
   "format_version": "1.26.70",
   "minecraft:block": {
     "description": {
-      "identifier": "custom:piston_arm_block",
+      "identifier": "java_pistons:piston_arm_block",
       "menu_category": {
         "category": "none"
       },
       "states": {
-        "custom:sticky": [false, true],
-        "custom:landed": [true, false]
+        "java_pistons:sticky": [false, true],
+        "java_pistons:landed": [true, false]
       },
       "traits": {
         "minecraft:placement_direction": {
@@ -21,8 +21,8 @@
       "minecraft:geometry": {
         "identifier": "geometry.custom_piston_head",
         "bone_visibility": {
-          "head": "q.block_state('custom:landed')",
-          "arm": "q.block_state('custom:landed')"
+          "head": "q.block_state('java_pistons:landed')",
+          "arm": "q.block_state('java_pistons:landed')"
         }
       },
       "minecraft:material_instances": {
@@ -64,11 +64,11 @@
       },
       "minecraft:light_dampening": 0,
       "minecraft:loot": "loot_tables/empty.json",
-      "custom:piston_arm": {}
+      "java_pistons:piston_arm": {}
     },
     "permutations": [
       {
-        "condition": "q.block_state('custom:sticky') == true",
+        "condition": "q.block_state('java_pistons:sticky') == true",
         "components": {
           "minecraft:material_instances": {
             "*": {
@@ -79,7 +79,7 @@
         }
       },
       {
-        "condition": "q.block_state('custom:landed') == false",
+        "condition": "q.block_state('java_pistons:landed') == false",
         "components": {
           "minecraft:collision_box": false,
           "minecraft:selection_box": false

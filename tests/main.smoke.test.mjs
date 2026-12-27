@@ -25,7 +25,7 @@ fs.writeFileSync(
   `
 const m = globalThis.__mock;
 const k = (x, y, z) => x + "," + y + "," + z;
-const isPiston = (id) => id === "custom:piston_block" || id === "custom:sticky_piston_block";
+const isPiston = (id) => id === "java_pistons:piston_block" || id === "java_pistons:sticky_piston_block";
 const perm = (typeId, states = {}) => ({ typeId, states, getState: (n) => states[n], withState: (n, v) => perm(typeId, { ...states, [n]: v }) });
 export const BlockPermutation = { resolve: (id, states) => perm(id, states) };
 export const system = {
@@ -92,18 +92,18 @@ export function block(x, y, z) {
 
 const lib = await import("file://" + path.join(tmp, "node_modules/@minecraft/server/index.js"));
 await import(pathToFileURL(path.join(tmp, "main.js")).href);
-const comp = mock.registered["custom:piston_toggle"];
-const armComp = mock.registered["custom:piston_arm"];
+const comp = mock.registered["java_pistons:piston_toggle"];
+const armComp = mock.registered["java_pistons:piston_arm"];
 const origWarn = console.warn;
 const logs = [];
 console.warn = (m) => logs.push(String(m));
 
-const STATE = "custom:piston_state";
+const STATE = "java_pistons:piston_state";
 const typeAt = (x, y = 0, z = 0) => mock.cells.get(`${x},${y},${z}`)?.typeId;
 const stateAt = (x, y = 0, z = 0) => mock.cells.get(`${x},${y},${z}`)?.getState(STATE);
 const put = (key, id, states = {}) => mock.cells.set(key, lib.BlockPermutation.resolve(id, states));
 // `facing` is the block's facing state: the head points the opposite way.
-const putPiston = (key, facing) => put(key, "custom:sticky_piston_block", { "minecraft:facing_direction": facing, [STATE]: "retracted" });
+const putPiston = (key, facing) => put(key, "java_pistons:sticky_piston_block", { "minecraft:facing_direction": facing, [STATE]: "retracted" });
 
 function setup({ stone = true } = {}) {
   mock.tick = 0; mock.powered = false; mock.cells.clear(); mock.props.clear(); mock.entities.length = 0; mock.quirk.clear(); mock.drops.length = 0; logs.length = 0;
@@ -128,13 +128,13 @@ for (let n = 1; n <= 6; n++) {
   assert.deepEqual(stoneAt(), expected, `${n}-tick pulse\n` + logs.join("\n"));
   assert.equal(stateAt(0), "retracted", `${n}-tick pulse leaves the piston retracted`);
   assert.equal(mock.entities.filter((e) => e.valid).length, 0, "no arm entity is left behind");
-  assert.notEqual(typeAt(1), "custom:piston_arm_block", "no head is left behind");
+  assert.notEqual(typeAt(1), "java_pistons:piston_arm_block", "no head is left behind");
 }
 
 // A held pulse ends extended with the head placed and the stone pushed, and stays that way: the
 // block state writes at the landing must not make the unreliable power reading retract it.
 runPulse(100, 20);
-assert.equal(typeAt(1), "custom:piston_arm_block");
+assert.equal(typeAt(1), "java_pistons:piston_arm_block");
 assert.deepEqual(stoneAt(), [2]);
 assert.equal(stateAt(0), "extended");
 
@@ -146,7 +146,7 @@ assert.equal(stateAt(0), "extended");
     mock.tick = t;
     mock.powered = true;
     comp.onTick({ block: lib.block(0, 0, 0) });
-    if (typeAt(1) === "custom:piston_arm_block") landed.push(mock.cells.get("1,0,0").getState("custom:landed"));
+    if (typeAt(1) === "java_pistons:piston_arm_block") landed.push(mock.cells.get("1,0,0").getState("java_pistons:landed"));
   }
   assert.deepEqual(landed, [false, false, true, true], logs.join("\n"));
 }
@@ -176,7 +176,7 @@ assert.equal(stateAt(0), "extended");
     mock.powered = t < 3; // 3-tick pulse -> pull
     if (t === 2) {
       await import(pathToFileURL(path.join(tmp, "main.js")).href + "?reload");
-      active = mock.registered["custom:piston_toggle"];
+      active = mock.registered["java_pistons:piston_toggle"];
     }
     active.onTick({ block: lib.block(0, 0, 0) });
   }
@@ -202,7 +202,7 @@ assert.equal(stateAt(0), "extended");
 
   build();
   run(100, 20);
-  assert.deepEqual([typeAt(2), typeAt(2, 1), typeAt(2, 0, 1), typeAt(1)], ["minecraft:slime", "minecraft:stone", "minecraft:stone", "custom:piston_arm_block"], "slime pushed with its neighbors\n" + logs.join("\n"));
+  assert.deepEqual([typeAt(2), typeAt(2, 1), typeAt(2, 0, 1), typeAt(1)], ["minecraft:slime", "minecraft:stone", "minecraft:stone", "java_pistons:piston_arm_block"], "slime pushed with its neighbors\n" + logs.join("\n"));
   assert.deepEqual([typeAt(1, 1), typeAt(1, 0, 1)], [undefined, undefined], "the old cells are empty");
 
   build();
@@ -345,7 +345,7 @@ const runPair = (build, keys, ticks, each) => {
     12,
     () => [stateAt(0), stateAt(2), typeAt(1)]
   );
-  assert.deepEqual(snapshots.at(-1), ["extended", "retracted", "custom:piston_arm_block"]);
+  assert.deepEqual(snapshots.at(-1), ["extended", "retracted", "java_pistons:piston_arm_block"]);
 }
 
 // A block that one piston is still moving cannot be moved by a second one until it has arrived.

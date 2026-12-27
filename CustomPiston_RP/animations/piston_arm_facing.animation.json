@@ -6,9 +6,9 @@
       "bones": {
         "root": {
           "rotation": [
-            "q.property('custom:facing') == 'down' ? 180.0 : (q.property('custom:facing') == 'south' ? 90.0 : (q.property('custom:facing') == 'north' ? -90.0 : 0.0))",
+            "q.property('java_pistons:facing') == 'down' ? 180.0 : (q.property('java_pistons:facing') == 'south' ? 90.0 : (q.property('java_pistons:facing') == 'north' ? -90.0 : 0.0))",
             0.0,
-            "q.property('custom:facing') == 'east' ? 90.0 : (q.property('custom:facing') == 'west' ? -90.0 : 0.0)"
+            "q.property('java_pistons:facing') == 'east' ? 90.0 : (q.property('java_pistons:facing') == 'west' ? -90.0 : 0.0)"
           ]
         }
       }

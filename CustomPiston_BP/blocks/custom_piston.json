@@ -2,12 +2,12 @@
   "format_version": "1.26.70",
   "minecraft:block": {
     "description": {
-      "identifier": "custom:piston_block",
+      "identifier": "java_pistons:piston_block",
       "menu_category": {
         "category": "items"
       },
       "states": {
-        "custom:piston_state": ["retracted", "moving", "extended"]
+        "java_pistons:piston_state": ["retracted", "moving", "extended"]
       },
       "traits": {
         "minecraft:placement_direction": {
@@ -20,7 +20,7 @@
       "minecraft:geometry": {
         "identifier": "geometry.custom_piston_block",
         "bone_visibility": {
-          "head": "q.block_state('custom:piston_state') == 'retracted'"
+          "head": "q.block_state('java_pistons:piston_state') == 'retracted'"
         }
       },
       "minecraft:material_instances": {
@@ -64,7 +64,7 @@
       "minecraft:block_entity": {
         "dynamic_properties": true
       },
-      "custom:piston_toggle": {}
+      "java_pistons:piston_toggle": {}
     },
     "permutations": [
       {
@@ -98,7 +98,7 @@
         }
       },
       {
-        "condition": "q.block_state('custom:piston_state') != 'retracted'",
+        "condition": "q.block_state('java_pistons:piston_state') != 'retracted'",
         "components": {
           "minecraft:movable": {
             "movement_type": "immovable"

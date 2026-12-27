@@ -15,7 +15,7 @@
 //
 // A pulse of 1 or 2 game ticks therefore spits, 3 or more pulls.
 //
-// The piston block's own state (custom:piston_state: retracted / moving / extended) is written by
+// The piston block's own state (java_pistons:piston_state: retracted / moving / extended) is written by
 // main.js along the way: moving from a commit until the head lands or is home, extended from the
 // landing until the next retract commit, retracted otherwise.
 

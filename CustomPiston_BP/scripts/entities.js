@@ -22,7 +22,7 @@ const HONEY = "minecraft:honey_block";
 
 // Never moved: what Java ignores, and the add-on's own arm entity.
 const IGNORED = new Set([
-  "custom:piston_arm",
+  "java_pistons:piston_arm",
   "minecraft:painting",
   "minecraft:ender_dragon",
   "minecraft:area_effect_cloud",

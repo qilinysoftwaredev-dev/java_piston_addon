@@ -33,10 +33,10 @@ const CROSS = ["down", "north", "south", "west", "east"];
 
 // No power, no output. Air and consumers feed nothing.
 {
-  const at = worldOf({ "0,0,0": { id: "lever", power: 0 }, "1,0,0": { id: "lever", power: undefined }, "2,0,0": { id: "custom:thing", power: 15 } });
+  const at = worldOf({ "0,0,0": { id: "lever", power: 0 }, "1,0,0": { id: "lever", power: undefined }, "2,0,0": { id: "java_pistons:thing", power: 15 } });
   assert.deepEqual(targets(at(0, 0, 0)), []);
   assert.deepEqual(targets(at(1, 0, 0)), []);
-  assert.equal(outputPower(at(2, 0, 0), "west", new Set(["minecraft:custom:thing"])), 0);
+  assert.equal(outputPower(at(2, 0, 0), "west", new Set(["minecraft:java_pistons:thing"])), 0);
   assert.equal(outputPower(at(5, 5, 5), "west", new Set()), 0);
 }
 
