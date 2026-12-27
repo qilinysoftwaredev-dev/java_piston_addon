@@ -16,7 +16,7 @@
       }
     },
     "components": {
-      "minecraft:display_name": "Sticky Piston",
+      "minecraft:display_name": "Java Sticky Piston",
       "minecraft:geometry": {
         "identifier": "geometry.custom_piston_block",
         "bone_visibility": {

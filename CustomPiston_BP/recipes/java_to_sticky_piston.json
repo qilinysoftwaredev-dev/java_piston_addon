@@ -1,0 +1,10 @@
+{
+  "format_version": "1.21.0",
+  "minecraft:recipe_shapeless": {
+    "description": { "identifier": "javapistons:java_to_sticky_piston" },
+    "tags": ["stonecutter"],
+    "ingredients": [{ "item": "custom:sticky_piston_block" }],
+    "unlock": [{ "item": "custom:sticky_piston_block" }],
+    "result": { "item": "minecraft:sticky_piston", "count": 1 }
+  }
+}

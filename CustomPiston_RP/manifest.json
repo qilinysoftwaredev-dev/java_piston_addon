@@ -1,0 +1,17 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "Java Pistons RP",
+    "description": "Models and animations for Java Pistons",
+    "uuid": "551fde33-0f4f-4fba-b494-0410ba202552",
+    "version": [1, 1, 0],
+    "min_engine_version": [1, 21, 0]
+  },
+  "modules": [
+    {
+      "type": "resources",
+      "uuid": "e0f760b3-abd3-49c0-aea9-fd31239c9c9c",
+      "version": [1, 1, 0]
+    }
+  ]
+}
