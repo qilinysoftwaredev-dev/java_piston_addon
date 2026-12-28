@@ -1,6 +1,7 @@
 // Entities and moving pistons, following Java's PistonMovingBlockEntity: whatever is in the way of
 // a moving block or head is pushed out of it, slime launches what it pushes, and honey carries what
-// stands on it sideways. It imports nothing from the game, so tests/entities.test.mjs can run it
+// stands on it sideways. Unlike Java, honey also takes along whatever is clipped inside it, both
+// pushing and pulling. It imports nothing from the game, so tests/entities.test.mjs can run it
 // with plain node.
 //
 // Java moves a block over 2 ticks and the entities in its way up to 0.5 blocks per tick. Here a
@@ -105,6 +106,7 @@ function standsOn(box, pos) {
 /**
  * What a set of moving blocks does to one entity.
  * moves: [{ from, to, id, permutation }]
+ * `carried` means honey takes the entity along with the structure.
  */
 export function blockEffect(box, moves, direction, extending) {
   const axis = axisOf(direction);
@@ -122,10 +124,14 @@ export function blockEffect(box, moves, direction, extending) {
     current = shifted(current, axis, sign * by);
     distance += by;
   }
-  if (axis !== "y" && moves.some((move) => move.id === HONEY && standsOn(box, move.from))) {
-    distance = Math.max(distance, 1);
-  }
-  return { distance: Math.min(distance, BLOCK_PUSH_MAX), launch };
+  // Clipped inside honey (any direction), or standing on it (sideways only).
+  const carried = moves.some(
+    (move) =>
+      move.id === HONEY &&
+      (overlaps(blockBox(move.from, HONEY), box) || (axis !== "y" && standsOn(box, move.from)))
+  );
+  if (carried) distance = Math.max(distance, 1);
+  return { distance: Math.min(distance, BLOCK_PUSH_MAX), launch, carried };
 }
 
 function isPushable(entity) {
@@ -195,14 +201,19 @@ function launchEntity(entity, direction) {
   entity.applyImpulse(impulse);
 }
 
+const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
+
 /** Call after the blocks have been placed at their destinations. */
 export function pushWithBlocks(dimension, moves, direction, { extending, isPassable }) {
   const cells = moves.flatMap((move) => [move.from, move.to]);
+  // A carried entity moves together with the structure, so the moved blocks do not stop it.
+  const destinations = new Set(moves.map((move) => cellKey(move.to)));
+  const alongside = (pos) => destinations.has(cellKey(pos)) || isPassable(pos);
   forEachEntity(dimension, cells, (entity, box) => {
-    const { distance, launch } = blockEffect(box, moves, direction, extending);
+    const { distance, launch, carried } = blockEffect(box, moves, direction, extending);
     // A launched entity is not teleported, its velocity moves it.
     if (launch) launchEntity(entity, direction);
-    else moveEntity(entity, box, direction, distance, isPassable);
+    else moveEntity(entity, box, direction, distance, carried ? alongside : isPassable);
   });
 }
 

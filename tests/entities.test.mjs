@@ -90,4 +90,48 @@ for (const [id, x] of [["minecraft:honey_block", 2.5], ["minecraft:stone", 1.5]]
   near(arm.location.x, 2.5);
 }
 
+// Honey takes what is clipped inside it, pushed or pulled, in every direction, although the
+// honey now fills the destination.
+for (const [direction, d] of Object.entries({
+  east: [1, 0, 0], west: [-1, 0, 0], south: [0, 0, 1], north: [0, 0, -1], up: [0, 1, 0], down: [0, -1, 0],
+})) {
+  for (const extending of [true, false]) {
+    const e = entity(1.5, 0.2, 0.5);
+    const moves = [move(1, 0, 0, ...d, "minecraft:honey_block")];
+    const solid = (p) => p.x === 1 + d[0] && p.y === d[1] && p.z === d[2];
+    pushWithBlocks(world(e), moves, direction, { extending, isPassable: (p) => !solid(p) });
+    // Being pushed out of the destination may add a little to the 1 block.
+    const travelled =
+      (e.location.x - 1.5) * d[0] + (e.location.y - 0.2) * d[1] + (e.location.z - 0.5) * d[2];
+    assert.ok(travelled >= 1 - 1e-6 && travelled <= 1.01 + 1e-6, `${direction}: ${travelled}`);
+  }
+}
+
+// Other blocks do not drag along an entity clipped into their trailing side.
+{
+  const e = entity(1.1, 0, 0.5);
+  pushWithBlocks(world(e), [move(1, 0, 0, 1, 0, 0)], "east", { extending: false, isPassable: open });
+  near(e.location.x, 1.1);
+}
+
+// Standing on honey, the honey at the destination does not stop the ride.
+{
+  const e = entity(1.5, 15 / 16, 0.5);
+  pushWithBlocks(world(e), [move(1, 0, 0, 1, 0, 0, "minecraft:honey_block")], "east", {
+    extending: true,
+    isPassable: (p) => !(p.x === 2 && p.y === 0),
+  });
+  near(e.location.x, 2.5);
+}
+
+// A wall still stops a carried entity.
+{
+  const e = entity(2, 0.2, 0.5);
+  pushWithBlocks(world(e), [move(1, 0, 0, 1, 0, 0, "minecraft:honey_block")], "east", {
+    extending: true,
+    isPassable: (p) => p.x < 3,
+  });
+  near(e.location.x, 2.7);
+}
+
 console.log("entity push tests passed");
